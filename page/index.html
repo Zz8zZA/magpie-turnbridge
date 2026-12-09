@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>百轮折叠</title>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js" defer></script>
+  <style>
+    :root { color-scheme: light dark; --bg:#f5f6f8; --card:#fff; --fg:#263141; --muted:#606c7e; --line:#dce1e9; --accent:#5362bf; }
+    @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#1b1e24; --card:#242830; --fg:#e0e4eb; --muted:#aab3c2; --line:#3a414c; --accent:#a9b8f2; } }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; padding: 20px; background: var(--bg); color: var(--fg); font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+    main { width: min(100%, 320px); padding: 26px; text-align: center; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+    p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+    button { min-height: 30px; margin-top: 12px; padding: 5px 14px; border: 1px solid var(--accent); border-radius: 8px; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+    button:hover { background: var(--bg); }
+    .spin { width: 26px; height: 26px; margin: 0 auto 14px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: r 0.9s linear infinite; }
+    @keyframes r { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="spin" id="spin"></div>
+    <h1>百轮折叠</h1>
+    <p id="status" role="status">正在连接…</p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,93 @@
+{
+  "name": "magpie-turn-fold",
+  "version": "0.1.17",
+  "description": "Client-agnostic Magpie middleware for run-limited conversations: digest, text transcript, handoff, or manual-compaction warning.",
+  "type": "module",
+  "main": "./turn-fold.host.mjs",
+  "license": "MIT",
+  "files": [
+    "turn-fold.middleware.mjs",
+    "turn-fold.host.mjs",
+    "src",
+    "page",
+    "scripts",
+    "test",
+    "docs",
+    "examples",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-middleware",
+    "gateway",
+    "turn-limit",
+    "compaction",
+    "codex",
+    "claude",
+    "deepseek-harness"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:gateway": "node --test test/gateway.integration.mjs",
+    "folds": "node scripts/folds.mjs",
+    "pack:check": "npm pack --dry-run --ignore-scripts"
+  },
+  "engines": {
+    "node": ">=22",
+    "magpie": ">=0.1.2905"
+  },
+  "magpie": {
+    "name": "magpie-turn-fold",
+    "summary": {
+      "zh": "通过 Magpie 处理请求中的模型轮次限制；支持规则摘要、文本转写、轻量交接和到阈值提示手动压缩。",
+      "zh-TW": "透過 Magpie 處理請求中的模型輪次限制；支援規則摘要、文字轉寫、輕量交接及達閾值提示手動壓縮。"
+    },
+    "middleware": "./turn-fold.middleware.mjs",
+    "page": {
+      "title": "Turn Fold",
+      "titles": {
+        "zh": "百轮折叠",
+        "zh-TW": "百輪摺疊"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3479,
+        "option": "recordPort"
+      }
+    },
+    "permissions": [
+      "providers:list"
+    ],
+    "options": {
+      "enabled": true,
+      "foldMode": "digest",
+      "maxRuns": 85,
+      "keepRecentRuns": 30,
+      "handoffKeepRuns": 12,
+      "recordPort": 3479,
+      "matchAll": false,
+      "providers": [
+        "example-relay"
+      ],
+      "origins": [
+        "relay.example.com"
+      ],
+      "skipCompactionRequests": true,
+      "compactionPromptPrefixes": [
+        "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+        "You are doing a CONTEXT CHECKPOINT COMPACTION.",
+        "Your task is to create a detailed summary of the conversation so far",
+        "Please provide a detailed summary of the conversation"
+      ],
+      "rotateCacheKeyOnHandoff": true,
+      "maxDigestChars": 18000,
+      "maxTranscriptChars": 0,
+      "logCompactions": true
+    }
+  }
+}

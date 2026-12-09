@@ -1,0 +1,22 @@
+{
+  "enabled": true,
+  "foldMode": "warn",
+  "maxRuns": 85,
+  "keepRecentRuns": 30,
+  "handoffKeepRuns": 12,
+  "recordPort": 3479,
+  "matchAll": false,
+  "providers": ["example-relay"],
+  "origins": ["relay.example.com"],
+  "skipCompactionRequests": true,
+  "compactionPromptPrefixes": [
+    "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+    "You are doing a CONTEXT CHECKPOINT COMPACTION.",
+    "Your task is to create a detailed summary of the conversation so far",
+    "Please provide a detailed summary of the conversation"
+  ],
+  "rotateCacheKeyOnHandoff": true,
+  "maxDigestChars": 18000,
+  "maxTranscriptChars": 0,
+  "logCompactions": true
+}

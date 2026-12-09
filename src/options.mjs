@@ -1,0 +1,152 @@
+import { clampInt, isObject } from "./shared.mjs";
+
+// Keep in sync with package.json magpie.options.
+export const DEFAULTS = {
+  enabled: true,
+  foldMode: "digest",
+  maxRuns: 85,
+  keepRecentRuns: 30,
+  handoffKeepRuns: 12,
+  matchAll: false,
+  providers: ["example-relay"],
+  origins: ["relay.example.com"],
+  skipCompactionRequests: true,
+  compactionPromptPrefixes: [
+    "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+    "You are doing a CONTEXT CHECKPOINT COMPACTION.",
+    "Your task is to create a detailed summary of the conversation so far",
+    "Please provide a detailed summary of the conversation",
+  ],
+  rotateCacheKeyOnHandoff: true,
+  maxDigestChars: 18000,
+  maxTranscriptChars: 0,
+  logCompactions: true,
+};
+
+const FOLD_MODES = new Set(["digest", "transcript", "handoff", "warn"]);
+
+function stringList(value, fallback) {
+  if (!Array.isArray(value)) return fallback.slice();
+  const list = [];
+  const seen = new Set();
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed.toLowerCase())) continue;
+    seen.add(trimmed.toLowerCase());
+    list.push(trimmed);
+  }
+  return list;
+}
+
+export function normalizeOptions(raw) {
+  const src = isObject(raw) ? raw : {};
+  const foldMode = FOLD_MODES.has(src.foldMode) ? src.foldMode : DEFAULTS.foldMode;
+  const maxRuns = clampInt(src.maxRuns, DEFAULTS.maxRuns, 12, 999);
+  const keepRecentRuns = clampInt(src.keepRecentRuns, DEFAULTS.keepRecentRuns, 4, Math.max(4, maxRuns - 5));
+  const handoffKeepRuns = clampInt(src.handoffKeepRuns, DEFAULTS.handoffKeepRuns, 4, Math.max(4, maxRuns - 5));
+
+  return {
+    enabled: src.enabled !== false,
+    foldMode,
+    maxRuns,
+    keepRecentRuns,
+    handoffKeepRuns,
+    matchAll: src.matchAll === true,
+    providers: stringList(src.providers, DEFAULTS.providers),
+    origins: stringList(src.origins, DEFAULTS.origins),
+    skipCompactionRequests: src.skipCompactionRequests !== false,
+    compactionPromptPrefixes: stringList(src.compactionPromptPrefixes, DEFAULTS.compactionPromptPrefixes),
+    rotateCacheKeyOnHandoff: src.rotateCacheKeyOnHandoff !== false,
+    maxDigestChars: clampInt(src.maxDigestChars, DEFAULTS.maxDigestChars, 2000, 60000),
+    maxTranscriptChars: src.maxTranscriptChars === 0 ? 0
+      : clampInt(src.maxTranscriptChars, DEFAULTS.maxTranscriptChars, 2000, 2000000),
+    logCompactions: src.logCompactions !== false,
+  };
+}
+
+export function strideOf(options) {
+  return Math.max(5, options.maxRuns - options.keepRecentRuns);
+}
+
+function parseOrigin(value) {
+  let text = String(value || "").trim().toLowerCase();
+  if (!text) return null;
+  let scheme = "";
+  const schemeMatch = text.match(/^([a-z][a-z0-9+.-]*):\/\//);
+  if (schemeMatch) {
+    scheme = schemeMatch[1];
+    text = text.slice(schemeMatch[0].length);
+  }
+  const at = text.indexOf("@");
+  if (at >= 0) text = text.slice(at + 1);
+  const cut = text.search(/[/?#]/);
+  if (cut >= 0) text = text.slice(0, cut);
+
+  let host = text;
+  let port = "";
+  if (text.startsWith("[")) {
+    const end = text.indexOf("]");
+    if (end > 0) {
+      host = text.slice(0, end + 1);
+      if (text[end + 1] === ":") port = text.slice(end + 2);
+    }
+  } else {
+    const first = text.indexOf(":");
+    const last = text.lastIndexOf(":");
+    if (first > 0 && first === last) {
+      host = text.slice(0, first);
+      port = text.slice(first + 1);
+    }
+  }
+  host = host.replace(/\.+$/, "");
+  if (!host) return null;
+  return { scheme, host, port, origin: (scheme ? scheme + "://" : "") + host + (port ? ":" + port : "") };
+}
+
+function wildcardHostMatches(host, pattern) {
+  const suffix = pattern.slice(1); // ".example.com"
+  if (!suffix.startsWith(".")) return false;
+  return host.length > suffix.length && host.endsWith(suffix);
+}
+
+export function originMatches(providerOrigin, entries) {
+  const provider = parseOrigin(providerOrigin);
+  if (!provider || !Array.isArray(entries)) return false;
+  for (const raw of entries) {
+    if (typeof raw !== "string") continue;
+    const entry = raw.trim().toLowerCase().replace(/\/+$/, "");
+    if (!entry) continue;
+
+    if (entry.startsWith("*.")) {
+      if (wildcardHostMatches(provider.host, entry)) return true;
+      continue;
+    }
+
+    const parsed = parseOrigin(entry);
+    if (!parsed) continue;
+    if (parsed.host !== provider.host) continue;
+    if (parsed.port && parsed.port !== provider.port) continue;
+    if (parsed.scheme && parsed.scheme !== provider.scheme) continue;
+    return true;
+  }
+  return false;
+}
+
+export function providerMatches(provider, options) {
+  if (!options.enabled) return false;
+  if (options.matchAll || options.providers.some((entry) => entry === "*")) return true;
+  if (!isObject(provider)) return false;
+  const id = String(provider.id || "").toLowerCase();
+  if (id) {
+    for (const entry of options.providers) {
+      if (entry.toLowerCase() === id) return true;
+    }
+  }
+  if (typeof provider.origin === "string" && provider.origin) {
+    return originMatches(provider.origin, options.origins);
+  }
+  return false;
+}
+
+export { parseOrigin };

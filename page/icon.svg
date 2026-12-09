@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Turn Fold">
+  <defs>
+    <linearGradient id="g" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6f92ff"/>
+      <stop offset="1" stop-color="#3d6bff"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#g)"/>
+  <path d="M17 22.5 32 15l15 7.5-15 7.5-15-7.5Z" fill="#fff" opacity=".95"/>
+  <path d="M17 31.5 32 39l15-7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".8"/>
+  <path d="M17 40.5 32 48l15-7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+  <path d="M32 15v33" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="2 4" opacity=".55"/>
+</svg>

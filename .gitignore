@@ -1,0 +1,31 @@
+# Dependencies, build output and local package archives
+node_modules/
+coverage/
+.nyc_output/
+dist/
+*.tgz
+
+# Runtime data / diagnostics (never publish local conversations or config)
+*.log
+*.log.*
+*.jsonl
+*.tmp
+*.bak
+.env
+.env.*
+!.env.example
+credentials.json
+plugins.json
+providers.json
+playwright-report/
+test-results/
+
+# Personal editor and agent settings
+.vscode/
+.idea/
+.claude/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

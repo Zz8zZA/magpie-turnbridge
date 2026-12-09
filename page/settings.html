@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>百轮折叠 · 设置</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --panel:#fff; --text:#17191d; --muted:#626975; --line:#dfe3e9; --accent:#3d6bff; --field:#fff; --soft:#eef2ff; }
+  @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#0f1115; --panel:#171a20; --text:#eef1f6; --muted:#98a1af; --line:#2a303a; --accent:#6f92ff; --field:#10141b; --soft:#1c2436; } }
+  :root[data-theme="dark"] { color-scheme: dark; --bg:#0f1115; --panel:#171a20; --text:#eef1f6; --muted:#98a1af; --line:#2a303a; --accent:#6f92ff; --field:#10141b; --soft:#1c2436; }
+  :root[data-theme="light"] { color-scheme: light; --bg:#f6f7f9; --panel:#fff; --text:#17191d; --muted:#626975; --line:#dfe3e9; --accent:#3d6bff; --field:#fff; --soft:#eef2ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 13px/1.55 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif; padding: 18px; }
+  .topbar { display: flex; align-items: center; gap: 12px; margin: 0 0 6px; }
+  .topbar h1 { margin: 0; flex: 1; }
+  .nav-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); text-decoration: none; font-size: 12.5px; white-space: nowrap; }
+  .nav-btn:hover { border-color: var(--accent); color: var(--accent); }
+  h1 { margin: 0; font-size: 18px; }
+  .sub { color: var(--muted); margin: 0 0 14px; font-size: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 0 0 14px; }
+  .card h2 { margin: 0 0 4px; font-size: 14px; }
+  .card p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+  .modes { display: grid; gap: 8px; }
+  .mode { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .mode.active { border-color: var(--accent); background: var(--soft); }
+  .mode strong { font-size: 13px; }
+  .mode small { display: block; color: var(--muted); font-size: 11.5px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  input[type=number], input[type=text], textarea, select { min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; }
+  textarea { resize: vertical; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; max-height: 150px; overflow: auto; }
+  .chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--text); cursor: pointer; font: inherit; font-size: 12px; }
+  .chip.selected { border-color: var(--accent); background: var(--soft); color: var(--accent); }
+  .chip:disabled { opacity: .55; cursor: default; }
+  .hint { color: var(--muted); font-size: 11.5px; }
+  .actions { display: flex; gap: 10px; align-items: center; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
+  button { min-height: 32px; padding: 5px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .toast { font-size: 12px; color: var(--accent); }
+  .err { color: #d9534f; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>百轮折叠 · 设置</h1>
+    <a class="nav-btn" href="records">查看日志 →</a>
+  </div>
+  <p class="sub">折叠策略与生效范围。保存后写入 Magpie 插件选项，下一个请求起生效（无需重启 Magpie）。</p>
+
+  <section class="card">
+    <h2>折叠策略</h2>
+    <p>这些模式都只改请求，不改客户端会话日志，也不改工具定义。</p>
+    <label class="check"><input type="checkbox" id="enabled-toggle"><span>启用「百轮折叠」</span></label>
+    <div class="modes" id="modes">
+      <label class="mode" data-mode="digest"><input type="radio" name="mode" value="digest"><span><strong>digest · 结构化摘要</strong><small>抽取用户指令、计划、改动文件、工具日志和子代理结论；省 token，有损。默认。</small></span></label>
+      <label class="mode" data-mode="transcript"><input type="radio" name="mode" value="transcript"><span><strong>transcript · 无损转写</strong><small>把旧历史按顺序转成纯文本，正文、工具参数和输出原样保留；不省 token，缓存更友好。</small></span></label>
+      <label class="mode" data-mode="handoff"><input type="radio" name="mode" value="handoff"><span><strong>handoff · 轻量交接</strong><small>只带最近 N 轮和一份交接单，可选轮换缓存键；上下文最干净，丢得最多。</small></span></label>
+      <label class="mode" data-mode="warn"><input type="radio" name="mode" value="warn"><span><strong>warn · 到阈值报错</strong><small>不折叠；请求达到阈值时直接返回“需要压缩上下文”的错误，由你或 Agent 手动压缩（如 /compact）后再继续。</small></span></label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>触发阈值</h2>
+    <p>上游按“连续 assistant 段（run）”计数。100 轮上限建议触发值 85。</p>
+    <div class="grid">
+      <div class="field"><label for="max-runs">触发 run 数</label><input type="number" id="max-runs" min="12" max="999" step="1"></div>
+      <div class="field"><label for="keep-recent">折叠后保留最近 run 数</label><input type="number" id="keep-recent" min="4" max="94" step="1"></div>
+      <div class="field" id="keep-handoff-wrap" hidden><label for="handoff-keep">handoff 保留 run 数</label><input type="number" id="handoff-keep" min="4" max="94" step="1"></div>
+      <div class="field"><label for="record-port">记录服务端口（127.0.0.1）</label><input type="number" id="record-port" min="1024" max="65535" step="1"><span class="hint">改动后需重载插件才换端口</span></div>
+    </div>
+    <div class="hint" id="stride-hint"></div>
+  </section>
+
+  <section class="card">
+    <h2>生效范围 <span id="scope-count" class="hint"></span></h2>
+    <p>只对命中的 provider 改写请求；其他供应商 100% 原样直通。命中规则是 OR：provider id 精确等于任一 ID，或其 origin 域名命中任一域名。</p>
+    <label class="check"><input type="checkbox" id="match-all"><span>全部 provider（显式全开）</span></label>
+    <div class="chips" id="provider-chips"></div>
+    <div class="field"><label for="providers-input">Provider ID（逗号分隔，精确匹配）</label><input type="text" id="providers-input" spellcheck="false"></div>
+    <div class="field"><label for="origins-input">Origin / 域名（独立列表，逗号或换行分隔）</label><textarea id="origins-input" rows="3" spellcheck="false"></textarea></div>
+    <p class="hint">支持 <code>relay.example.com</code>、<code>https://api.example.com</code>、<code>*.example.com</code>；不做子串匹配。</p>
+  </section>
+
+  <section class="card">
+    <h2>高级</h2>
+    <div class="grid">
+      <div class="field"><label for="max-digest-chars">digest 最大字符数</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"></div>
+      <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不限）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="rotate-cache-key"><span>handoff 时轮换 <code>prompt_cache_key</code></span></label>
+    <label class="check"><input type="checkbox" id="log-compactions"><span>在 Magpie 日志里记录每次折叠（只记 provider / 模式 / run 数，不记正文）</span></label>
+  </section>
+
+  <div class="actions">
+    <button id="save-btn" class="primary" type="button">保存</button>
+    <button id="reload-btn" type="button">还原</button>
+    <span id="toast" class="toast" role="status"></span>
+  </div>
+
+<script>
+(function () {
+  var loaded = null;
+  function $(id) { return document.getElementById(id); }
+  function clampInt(v, fb, min, max) { var n = parseInt(String(v == null ? "" : v), 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb; }
+  function parseList(t) { return String(t || "").split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean); }
+  try { var th = new URL(location.href).searchParams.get("theme"); if (th === "dark" || th === "light") document.documentElement.dataset.theme = th; } catch (e) {}
+
+  function mode() { var r = document.querySelector('input[name="mode"]:checked'); return r ? r.value : "digest"; }
+  function sync() {
+    var m = mode();
+    var matchAll = $("match-all").checked;
+    document.querySelectorAll(".mode").forEach(function (c) { c.classList.toggle("active", c.dataset.mode === m); });
+    $("keep-handoff-wrap").hidden = m !== "handoff";
+    $("rotate-cache-key").disabled = m !== "handoff";
+    $("providers-input").disabled = matchAll;
+    $("origins-input").disabled = matchAll;
+    var maxRuns = clampInt($("max-runs").value, 85, 12, 999);
+    var keep = clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5));
+    var stride = Math.max(5, maxRuns - keep);
+    $("stride-hint").textContent = m === "warn"
+      ? "达到 " + maxRuns + " 个 run 时返回“需要压缩上下文”的错误，不做折叠；可把阈值设得比 100 上限更早以提前手动压缩。"
+      : "每 " + stride + " 轮折一次：第一次在请求已有 " + maxRuns + " 个 run 时折叠，之后每再增加 " + stride + " 个 run 折一次；折叠后约保留 " + keep + " 个最近 run。";
+    var ids = parseList($("providers-input").value), origins = parseList($("origins-input").value);
+    $("scope-count").textContent = matchAll ? "全部 provider" : ids.length + " 个 ID · " + origins.length + " 个域名";
+    renderChips();
+  }
+  var knownProviders = [];
+  function renderChips() {
+    var box = $("provider-chips"); if (!box) return;
+    box.textContent = "";
+    if (!knownProviders.length) { box.hidden = true; return; }
+    box.hidden = false;
+    var matchAll = $("match-all").checked;
+    var active = {};
+    parseList($("providers-input").value).forEach(function (v) { active[v.toLowerCase()] = true; });
+    knownProviders.forEach(function (p) {
+      var b = document.createElement("button");
+      b.type = "button";
+      var on = matchAll || active[String(p.id).toLowerCase()];
+      b.className = "chip" + (on ? " selected" : "");
+      b.textContent = p.name && p.name !== p.id ? p.name + " (" + p.id + ")" : p.id;
+      if (p.origin) b.title = p.id + " · " + p.origin;
+      b.disabled = matchAll;
+      b.addEventListener("click", function () {
+        var vals = parseList($("providers-input").value);
+        var idx = vals.findIndex(function (v) { return v.toLowerCase() === String(p.id).toLowerCase(); });
+        if (idx >= 0) vals.splice(idx, 1); else vals.push(p.id);
+        $("providers-input").value = vals.join(", ");
+        sync();
+      });
+      box.appendChild(b);
+    });
+  }
+  async function loadProviders() {
+    try {
+      var r = await fetch("providers.json?t=" + Date.now(), { cache: "no-store" });
+      var j = await r.json();
+      if (j && Array.isArray(j.providers)) knownProviders = j.providers;
+    } catch (e) { knownProviders = []; }
+    renderChips();
+  }
+  function fill(cfg) {
+    loaded = cfg || {};
+    var c = loaded;
+    document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.checked = r.value === (c.foldMode || "digest"); });
+    $("max-runs").value = c.maxRuns != null ? c.maxRuns : 85;
+    $("keep-recent").value = c.keepRecentRuns != null ? c.keepRecentRuns : 30;
+    $("handoff-keep").value = c.handoffKeepRuns != null ? c.handoffKeepRuns : 12;
+    $("record-port").value = c.recordPort != null ? c.recordPort : 3479;
+    $("match-all").checked = c.matchAll === true;
+    $("providers-input").value = Array.isArray(c.providers) ? c.providers.join(", ") : "";
+    $("origins-input").value = Array.isArray(c.origins) ? c.origins.join("\n") : "";
+    $("max-digest-chars").value = c.maxDigestChars != null ? c.maxDigestChars : 18000;
+    $("max-transcript-chars").value = c.maxTranscriptChars != null ? c.maxTranscriptChars : 0;
+    $("enabled-toggle").checked = c.enabled !== false;
+    $("rotate-cache-key").checked = c.rotateCacheKeyOnHandoff !== false;
+    $("log-compactions").checked = c.logCompactions !== false;
+    sync();
+  }
+  function collect() {
+    var maxRuns = clampInt($("max-runs").value, 85, 12, 999);
+    return {
+      enabled: $("enabled-toggle").checked,
+      foldMode: mode(),
+      maxRuns: maxRuns,
+      keepRecentRuns: clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5)),
+      handoffKeepRuns: clampInt($("handoff-keep").value, 12, 4, Math.max(4, maxRuns - 5)),
+      recordPort: clampInt($("record-port").value, 3479, 1024, 65535),
+      matchAll: $("match-all").checked,
+      providers: parseList($("providers-input").value),
+      origins: parseList($("origins-input").value),
+      skipCompactionRequests: loaded ? loaded.skipCompactionRequests !== false : true,
+      compactionPromptPrefixes: (loaded && Array.isArray(loaded.compactionPromptPrefixes) && loaded.compactionPromptPrefixes.length) ? loaded.compactionPromptPrefixes.slice() : [],
+      rotateCacheKeyOnHandoff: $("rotate-cache-key").checked,
+      maxDigestChars: clampInt($("max-digest-chars").value, 18000, 2000, 60000),
+      maxTranscriptChars: Number($("max-transcript-chars").value) === 0 ? 0 : clampInt($("max-transcript-chars").value, 0, 2000, 2000000),
+      logCompactions: $("log-compactions").checked,
+    };
+  }
+  function toast(msg, isErr) { var t = $("toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err" : ""); setTimeout(function () { if (t.textContent === msg) t.textContent = ""; }, 5000); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  // Loading must survive the host being briefly restarted (e.g. right after a
+  // save): retry instead of wiping the form to defaults on one failed fetch.
+  async function load() {
+    for (var i = 0; i < 24; i++) {
+      try {
+        var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" });
+        var j = await r.json();
+        if (j && j.error) throw new Error(j.error);
+        fill(j && j.config ? j.config : {});
+        return;
+      } catch (e) {
+        if (i === 23) { toast("读取设置失败（插件可能正在重载，请稍后重试）：" + (e.message || e), true); return; }
+        await sleep(700);
+      }
+    }
+  }
+  // Saving writes Magpie's plugin options, which makes Magpie restart the plugin
+  // host (this page's server) briefly. The POST may therefore drop; poll until the
+  // host is back and confirm the saved values landed.
+  async function confirmApplied(payload) {
+    for (var i = 0; i < 20; i++) {
+      await sleep(600);
+      try {
+        var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" });
+        var j = await r.json();
+        var c = j && j.config;
+        if (c && c.maxRuns === payload.maxRuns && c.foldMode === payload.foldMode && c.enabled === payload.enabled) return c;
+      } catch (e) { /* host still restarting */ }
+    }
+    return null;
+  }
+  async function postConfig(payload) {
+    var r = await fetch("config.json", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    var j = await r.json();
+    if (r.ok && !(j && j.error)) return { ok: true, config: j.config || payload };
+    return { ok: false, error: (j && j.error) || ("HTTP " + r.status) };
+  }
+  $("save-btn").addEventListener("click", async function () {
+    var btn = $("save-btn"); btn.disabled = true;
+    var payload = collect();
+    var res = null, err = null;
+    try { res = await postConfig(payload); } catch (e) { err = e.message || String(e); }
+    if (res && res.ok) { fill(res.config); toast("已保存，下一个请求起生效"); btn.disabled = false; return; }
+    if (res && !res.ok) err = res.error;
+    // The POST may have dropped while the host restarted after writing it.
+    // Confirm first; only re-send if it truly did not land.
+    var confirmed = await confirmApplied(payload);
+    if (confirmed) { fill(confirmed); toast("已保存（插件重载完成）"); btn.disabled = false; return; }
+    try { res = await postConfig(payload); } catch (e) { err = e.message || String(e); }
+    if (res && res.ok) { fill(res.config); toast("已保存，下一个请求起生效"); btn.disabled = false; return; }
+    if (res && !res.ok) err = res.error;
+    toast("保存失败：" + (err || "未能确认，请稍后刷新"), true);
+    btn.disabled = false;
+  });
+  $("reload-btn").addEventListener("click", load);
+  document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.addEventListener("change", sync); });
+  ["max-runs", "keep-recent", "providers-input", "origins-input"].forEach(function (id) { $(id).addEventListener("input", sync); });
+  $("match-all").addEventListener("change", sync);
+  load();
+  loadProviders();
+})();
+</script>
+</body>
+</html>

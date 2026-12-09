@@ -1,0 +1,391 @@
+// Local service for the plugin. The gateway middleware runs inside moejs and can
+// only write to the log; this host part runs under Magpie's runtime, reads that
+// log, and serves the plugin's whole UI on 127.0.0.1 — the same all-in-one-page
+// pattern as magpie-model-lab. The sidebar page (page/index.html) is a thin
+// launcher that navigates this frame here; the page shows the live fold records
+// and, on /settings, the settings form. The host writes plugin options directly
+// to plugins.json; Magpie watches that file and reloads the plugin host. The
+// middleware reads those options per request through ctx.options.
+
+import { createServer } from "node:http";
+import { readFile, writeFile, rename } from "node:fs/promises";
+import path from "node:path";
+import { homedir } from "node:os";
+import { findFoldLog, parseFoldRecords, readLogTail } from "./src/fold-log.mjs";
+import { renderRecordsPage } from "./src/records-page.mjs";
+import { normalizeOptions, DEFAULTS } from "./src/options.mjs";
+import { clampInt } from "./src/shared.mjs";
+
+const DEFAULT_PORT = 3479;
+const PLUGIN_NAME = "magpie-turn-fold";
+const SETTINGS_FILE = new URL("./page/settings.html", import.meta.url);
+const CONFIG_DIR = path.join(homedir(), ".config", "magpie");
+const DEFAULT_PLUGINS_FILE = path.join(CONFIG_DIR, "plugins.json");
+const services = new Map();
+const activeServers = new Set();
+let cache = { at: 0, file: "", records: [], error: "" };
+let hostOptions = {};
+const hits = { fetch: 0, iframe: 0, jsonp: 0 };
+
+// The settings page persists through this host by writing the plugin's options
+// into plugins.json directly. Magpie watches that file and restarts this host
+// on its own, so the POST can reply immediately instead of shelling out to
+// `magpie plugin options` (which would restart the very process serving it and
+// hang the request). ctx.options reads the same file back, so edits apply on
+// the next request. hostOptions.pluginsFile lets tests point at a temp file.
+function pluginsFile() {
+  return typeof hostOptions.pluginsFile === "string" && hostOptions.pluginsFile
+    ? hostOptions.pluginsFile : DEFAULT_PLUGINS_FILE;
+}
+
+function findEntry(list) {
+  return list.find((entry) => entry && typeof entry.spec === "string" && /magpie-(?:turn-fold|turnbridge)/i.test(entry.spec))
+    || list.find((entry) => entry && entry.options && typeof entry.options === "object" && "maxRuns" in entry.options)
+    || null;
+}
+
+async function readOptionsFromDisk() {
+  try {
+    const raw = JSON.parse(await readFile(pluginsFile(), "utf8"));
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.plugins) ? raw.plugins : null);
+    if (!list) return null;
+    const entry = findEntry(list);
+    return entry && entry.options && typeof entry.options === "object" ? entry.options : null;
+  } catch {
+    return null;
+  }
+}
+
+async function persistOptions(value) {
+  const file = pluginsFile();
+  const raw = JSON.parse(await readFile(file, "utf8"));
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.plugins) ? raw.plugins : null);
+  if (!list) throw new Error("plugins.json 结构无法识别");
+  const entry = findEntry(list);
+  if (!entry) throw new Error("在 plugins.json 里找不到 magpie-turn-fold 条目");
+  entry.options = { ...(entry.options && typeof entry.options === "object" ? entry.options : {}), ...value };
+  const tmp = file + ".tf-" + process.pid + "-" + Date.now() + ".tmp";
+  await writeFile(tmp, JSON.stringify(raw, null, 2));
+  await rename(tmp, file);
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) { reject(new Error("body too large")); req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, value) {
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    // The plugin page runs in a sandboxed frame whose origin is opaque
+    // ("Origin: null"), so cross-origin reads of this loopback endpoint must be
+    // allowed. "*" matches the null origin for a non-credentialed request.
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+    "access-control-allow-headers": "content-type",
+    "vary": "Origin",
+  });
+  res.end(JSON.stringify(value));
+}
+
+function originOf(provider) {
+  const direct = [provider.responses, provider.anthropic, provider.chat, provider.completions, provider.website, provider.baseUrl, provider.url, provider.baseAPI];
+  for (const value of direct) {
+    if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+      try { return new URL(value).host; } catch { /* keep scanning */ }
+    }
+  }
+  for (const value of Object.values(provider || {})) {
+    if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+      try { return new URL(value).host; } catch { /* keep scanning */ }
+    }
+  }
+  return "";
+}
+
+// The provider chips on the settings page come from the user's real provider
+// list, read straight from Magpie's providers.json (no bridge on 127.0.0.1).
+async function providersList() {
+  try {
+    const file = path.join(homedir(), ".config", "magpie", "providers.json");
+    const raw = JSON.parse(await readFile(file, "utf8"));
+    const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.providers) ? raw.providers : []);
+    return arr
+      .map((entry) => ({ id: entry.id, name: entry.name || entry.id, origin: originOf(entry) }))
+      .filter((entry) => typeof entry.id === "string" && entry.id)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  } catch {
+    return [];
+  }
+}
+
+function portOf(options) {
+  const port = Number(options && options.recordPort);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT;
+}
+
+function hostAllowed(req) {
+  const host = String(req.headers.host || "").toLowerCase();
+  const bare = host.replace(/:\d+$/, "");
+  return bare === "127.0.0.1" || bare === "localhost" || bare === "[::1]" || bare.endsWith(".localhost");
+}
+
+async function recordsOf(options) {
+  const now = Date.now();
+  const recordLog = typeof options?.recordLog === "string" ? options.recordLog : "";
+  const file = findFoldLog(recordLog || options?.appLog);
+  if (cache.at && now - cache.at < 1000 && cache.file === file) return cache;
+  if (!file) {
+    cache = { at: now, file: "", records: [], error: "没有找到 Magpie 的 app.log" };
+    return cache;
+  }
+  try {
+    const records = parseFoldRecords(await readLogTail(file, 5000)).slice(-500);
+    cache = { at: now, file, records, error: "" };
+  } catch (error) {
+    cache = { at: now, file, records: [], error: error?.message || String(error) };
+  }
+  return cache;
+}
+
+function sendHtml(res, status, html, port) {
+  // Magpie renders plugin service pages inside a sandboxed frame, so this page's
+  // origin is opaque ("null"). `connect-src 'self'` would match nothing there and
+  // silently block every fetch to this loopback service (settings load + save).
+  // List the concrete loopback origins — the same approach magpie-model-lab uses —
+  // so the page can reach this server from a null-origin sandbox.
+  const own = `http://127.0.0.1:${port} http://localhost:${port}`;
+  const policy = `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' ${own}; connect-src 'self' ${own}; img-src 'self' data:; frame-ancestors *`;
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": policy,
+  });
+  res.end(html);
+}
+
+const MAX_ATTEMPTS = 75;
+const RETRY_MS = 300;
+
+function createRecordsServer(port, options) {
+  return createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+    if (!hostAllowed(req)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      res.end("forbidden");
+      return;
+    }
+    // A sandboxed (null-origin) page's JSON POST is a non-simple cross-origin
+    // request, so the browser sends an OPTIONS preflight first. Answer it here or
+    // every settings save dies before the POST reaches the handler.
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": req.headers.origin || "*",
+        "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+        "access-control-allow-headers": "content-type",
+        "access-control-max-age": "600",
+        "vary": "Origin",
+      });
+      res.end();
+      return;
+    }
+    if (url.pathname === "/config.json") {
+      if (req.method === "GET" || req.method === "HEAD") {
+        const live = hostOptions.recordCli === false ? null : await readOptionsFromDisk();
+        const base = { ...DEFAULTS, recordPort: DEFAULT_PORT, ...hostOptions };
+        sendJson(res, 200, { config: live ? { ...base, ...live } : base });
+        return;
+      }
+      if (req.method === "POST") {
+        let body;
+        try { body = JSON.parse(await readBody(req, 64 * 1024)); }
+        catch (error) { sendJson(res, 400, { error: "无效的 JSON：" + (error?.message || error) }); return; }
+        if (!body || typeof body !== "object") { sendJson(res, 400, { error: "需要 JSON 对象" }); return; }
+        const normalized = normalizeOptions(body);
+        const recordPort = clampInt(body.recordPort, hostOptions.recordPort || DEFAULT_PORT, 1024, 65535);
+        const value = { ...normalized, recordPort };
+        if (hostOptions.recordCli === false) {
+          hostOptions = { ...hostOptions, ...value };
+          sendJson(res, 200, { config: value });
+          return;
+        }
+        try {
+          await persistOptions(value);
+        } catch (error) {
+          sendJson(res, 500, { error: "保存失败：" + (error?.message || error) });
+          return;
+        }
+        hostOptions = { ...hostOptions, ...value };
+        // plugins.json is the source of truth; Magpie watches it and restarts
+        // this host on its own, so reply now — before that restart — instead of
+        // waiting on a command that would kill the process serving this request.
+        sendJson(res, 200, { config: value, persisted: true });
+        return;
+      }
+      res.writeHead(405, { allow: "GET, HEAD, POST", "content-type": "text/plain; charset=utf-8" });
+      res.end("method not allowed");
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain; charset=utf-8" });
+      res.end("read only");
+      return;
+    }
+    if (url.pathname === "/health") {
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: true, port, app: "magpie-turn-fold", hits }));
+      return;
+    }
+    if (url.pathname === "/records.json" || url.pathname === "/records.js") {
+      const state = await recordsOf(options);
+      const last = Math.max(1, Math.min(500, Number(url.searchParams.get("last")) || 500));
+      const payload = JSON.stringify({
+        records: state.records.slice(-last),
+        logPath: state.file || "",
+        error: state.error || "",
+        now: new Date().toLocaleString("zh-CN", { hour12: false }),
+      });
+      const cb = url.searchParams.get("cb") || "";
+      if (cb) hits.jsonp++; else hits.fetch++;
+      const safe = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(cb);
+      if (cb && !safe) {
+        res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+        res.end("invalid callback");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": cb ? "application/javascript; charset=utf-8" : "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        // The sandboxed settings page is another origin (often opaque "null");
+        // the data is only fold metadata, so allow it to read this loopback endpoint.
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+        "access-control-allow-headers": "content-type",
+        "vary": "Origin",
+      });
+      // A timed-out page may already have removed its callback.
+      res.end(cb ? "try{" + cb + "(" + payload + ");}catch(e){}" : payload);
+      return;
+    }
+    if (url.pathname === "/providers.json") {
+      sendJson(res, 200, { providers: await providersList() });
+      return;
+    }
+    if (url.pathname === "/settings" || url.pathname === "/settings/") {
+      try {
+        const html = await readFile(SETTINGS_FILE, "utf8");
+        sendHtml(res, 200, html, port);
+      } catch (error) {
+        res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+        res.end("settings unavailable: " + (error?.message || error));
+      }
+      return;
+    }
+    if (url.pathname !== "/" && url.pathname !== "/records") {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("not found");
+      return;
+    }
+    const state = await recordsOf(options);
+    const last = Math.max(1, Math.min(500, Number(url.searchParams.get("last")) || 500));
+    if (url.searchParams.get("embed")) hits.iframe++;
+    sendHtml(res, 200, renderRecordsPage({
+      records: state.records.slice(-last),
+      logPath: state.file ? state.file + (state.error ? " (" + state.error + ")" : "") : state.error,
+      error: state.error,
+      now: new Date().toLocaleString("zh-CN", { hour12: false }),
+    }), port);
+  });
+}
+
+// Resolve on the first listening/error event; never rejects, so retries can run.
+function listenOnce(server, port) {
+  return new Promise((resolve) => {
+    const cleanup = () => {
+      server.removeListener("listening", onListening);
+      server.removeListener("error", onError);
+    };
+    const onListening = () => { cleanup(); resolve({ listening: true }); };
+    const onError = (error) => { cleanup(); resolve({ listening: false, error }); };
+    server.once("listening", onListening);
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1");
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function start(options = {}) {
+  const port = portOf(options);
+  const key = String(port);
+  if (services.has(key)) return services.get(key);
+
+  const started = (async () => {
+    // A previous plugin host may still hold the port for a moment after a
+    // restart, so keep retrying instead of giving up on the first refusal.
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const server = createRecordsServer(port, options);
+      const result = await listenOnce(server, port);
+      if (result.listening) {
+        server.requestTimeout = 10000;
+        server.maxHeadersCount = 40;
+        server.on("error", (error) => {
+          console.warn("[magpie-turn-fold] records service error: " + (error?.message || error));
+        });
+        // Do not unref: the server must keep this host process alive so the
+        // page can reach it at any time, not only right after start.
+        activeServers.add(server);
+        server.on("close", () => activeServers.delete(server));
+        console.log("[magpie-turn-fold] records service on http://127.0.0.1:" + port + "/");
+        return { port, listening: true };
+      }
+      const code = result.error && result.error.code;
+      if (attempt < MAX_ATTEMPTS && (code === "EADDRINUSE" || code === "EACCES")) {
+        await sleep(RETRY_MS);
+        continue;
+      }
+      console.warn("[magpie-turn-fold] records service on 127.0.0.1:" + port + " failed: " + (result.error?.message || result.error));
+      return { port, listening: false };
+    }
+    return { port, listening: false };
+  })();
+
+  services.set(key, started);
+  // A failed (or later closed) attempt must not be cached forever, or a fresh
+  // host start would keep returning the dead promise instead of retrying.
+  started.then((result) => { if (!result.listening) services.delete(key); });
+  return started;
+}
+
+// Tests (and a host teardown) need a way to release the kept-alive servers.
+function closeAll() {
+  for (const server of activeServers) {
+    try { server.close(); } catch { /* already closing */ }
+  }
+  activeServers.clear();
+  services.clear();
+}
+
+export default {
+  id: "magpie-turn-fold",
+  server: async (_input, options) => {
+    hostOptions = options && typeof options === "object" ? options : {};
+    await start(options || {});
+    return {};
+  },
+  close: closeAll,
+};
