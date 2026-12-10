@@ -70,6 +70,7 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
     button { cursor:pointer; }
     button:hover { border-color:var(--accent); }
     button:disabled { opacity:.45; cursor:default; }
+    button.danger { border-color:#d9534f; color:#d9534f; font-weight:600; }
     :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
     .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:auto; }
     table { width:100%; border-collapse:collapse; font-size:12.5px; }
@@ -93,6 +94,7 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
     <a class="nav-btn" href="settings">← 返回主页</a>
   </div>
   <p class="meta">只含协议、provider、模型、模式、run 数和跳过原因，不含会话正文。默认最近 24 小时，最多读取日志尾部的 500 条记录。点右上「返回主页」回到设置修改折叠配置。</p>
+  <p class="meta"><span id="retention-hint">记录保留期限读取中…</span> 删除只会移除日志里带 [magpie-turn-fold] 标记的记录行，Magpie 其他日志原样保留。</p>
   <p class="meta">日志：${escapeHtml(logPath || "未找到")} · <span id="refreshed">读取于 ${escapeHtml(now || "-")}</span></p>
   <div class="bar">
     <label>时间 <select id="f-hours">
@@ -114,6 +116,15 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
     <label>间隔 <input id="f-seconds" type="number" min="5" max="3600" step="1" value="30"> 秒</label>
     <input id="f-q" type="search" aria-label="搜索记录" placeholder="搜索 provider / 模型 / 原因" spellcheck="false">
     <button id="records-btn" type="button">立即刷新</button>
+    <label>删除 <select id="f-prune">
+      <option value="1">超过 1 天</option>
+      <option value="7">超过 7 天</option>
+      <option value="30" selected>超过 30 天</option>
+      <option value="90">超过 90 天</option>
+      <option value="365">超过 1 年</option>
+      <option value="0">全部记录</option>
+    </select></label>
+    <button id="prune-btn" type="button">删除记录</button>
   </div>
   <div class="panel"><table>
     <thead><tr><th>时间</th><th>事件</th><th>协议</th><th>Provider</th><th>模型</th><th>模式</th><th>run 数</th><th>锚点</th><th>切点</th><th>原因</th></tr></thead>
@@ -248,7 +259,76 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
       var value=Number(e.target.value); state.seconds=Number.isFinite(value) ? Math.max(5,Math.min(3600,Math.round(value))) : 30;
       e.target.value=String(state.seconds); savePreferences(); scheduleRefresh();
     });
-    fillProviders(); render(); scheduleRefresh();
+
+    // Manual deletion of this plugin's own log records. The first click arms,
+    // the second confirms; a real modal is unreliable inside Magpie's sandbox.
+    var pruneSel=document.getElementById("f-prune");
+    var pruneBtn=document.getElementById("prune-btn");
+    var pruneArm=null;
+    function pruneScope(days) { return days === 0 ? "全部记录" : "超过 " + days + " 天的记录"; }
+    function disArmPrune() {
+      if (pruneArm !== null) { clearTimeout(pruneArm); pruneArm=null; }
+      pruneSel.disabled=false;
+      pruneBtn.textContent="删除记录"; pruneBtn.classList.remove("danger");
+    }
+    function formatBytes(n) {
+      if (!n) return "0 B";
+      if (n < 1024) return n + " B";
+      if (n < 1048576) return (n/1024).toFixed(1) + " KB";
+      return (n/1048576).toFixed(1) + " MB";
+    }
+    function configurePrune(days) {
+      var exists=Array.prototype.some.call(pruneSel.options,function (o) { return Number(o.value) === days; });
+      if (days > 0 && !exists) {
+        var opt=document.createElement("option"); opt.value=String(days); opt.textContent="超过 " + days + " 天";
+        pruneSel.insertBefore(opt,pruneSel.lastElementChild);
+      }
+      if (days > 0) pruneSel.value=String(days);
+      document.getElementById("retention-hint").textContent = days > 0
+        ? "自动保留 " + days + " 天：插件启动时和每小时自动删除更早的折叠记录。"
+        : "自动清理已关闭（0 = 永久保留），可用右侧按钮手动删除。";
+    }
+    async function loadRetention() {
+      try {
+        var j=await fetch("config.json?t=" + Date.now(),{cache:"no-store"}).then(function (r) { return r.json(); });
+        var days=Number(j && j.config ? j.config.recordRetentionDays : 30);
+        configurePrune(Number.isFinite(days) && days >= 0 ? days : 30);
+      } catch (e) {
+        document.getElementById("retention-hint").textContent="自动保留期限读取失败，可在设置页查看。";
+      }
+    }
+    async function performPrune(days) {
+      disArmPrune();
+      pruneBtn.disabled=true; pruneSel.disabled=true;
+      statusEl.textContent="正在删除 " + pruneScope(days) + "…";
+      var message;
+      try {
+        var body=days === 0 ? JSON.stringify({all:true}) : JSON.stringify({olderThanDays:days});
+        var response=await fetch("records/prune",{method:"POST",headers:{"content-type":"application/json"},body:body});
+        var json=await response.json();
+        if (!response.ok || (json && json.error)) throw new Error((json && json.error) || ("HTTP " + response.status));
+        message=(json.removed ? "已删除 " + json.removed + " 条记录" : "没有符合条件的记录") + "，释放 " + formatBytes(json.freed || 0) + "。";
+      } catch (e) {
+        message="删除失败：" + (e.message || String(e));
+      }
+      try { await refresh(); } catch (e) { /* refresh reports its own error */ }
+      statusEl.textContent=message;
+      pruneBtn.disabled=false; pruneSel.disabled=false;
+    }
+    pruneSel.addEventListener("change",function () { disArmPrune(); statusEl.textContent=""; });
+    pruneBtn.addEventListener("click",function () {
+      var days=Number(pruneSel.value);
+      if (pruneArm === null) {
+        pruneArm=setTimeout(disArmPrune,6000);
+        pruneSel.disabled=true;
+        pruneBtn.textContent="确认删除？";
+        pruneBtn.classList.add("danger");
+        statusEl.textContent="再次点击确认：删除 " + pruneScope(days) + "。此操作会改写 Magpie 日志，只删除带插件标记的记录行。";
+        return;
+      }
+      performPrune(days);
+    });
+    fillProviders(); render(); scheduleRefresh(); loadRetention();
   })();
   </script>
 </body>

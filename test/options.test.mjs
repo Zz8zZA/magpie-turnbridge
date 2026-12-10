@@ -52,3 +52,11 @@ test("options are clamped and invalid modes fall back to digest", () => {
   assert.equal(opts.maxDigestChars, 2000);
   assert.equal(opts.maxTranscriptChars, 2000);
 });
+
+test("record retention defaults to 30 days and allows turning automatic cleanup off", () => {
+  assert.equal(normalizeOptions({}).recordRetentionDays, 30);
+  assert.equal(normalizeOptions({ recordRetentionDays: 0 }).recordRetentionDays, 0);
+  assert.equal(normalizeOptions({ recordRetentionDays: 7 }).recordRetentionDays, 7);
+  assert.equal(normalizeOptions({ recordRetentionDays: 99999 }).recordRetentionDays, 3650);
+  assert.equal(normalizeOptions({ recordRetentionDays: -3 }).recordRetentionDays, 0);
+});

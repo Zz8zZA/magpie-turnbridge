@@ -93,6 +93,7 @@
       <div class="field"><label for="max-digest-chars">digest 最大字符数</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"></div>
       <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不限）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"></div>
     </div>
+    <div class="field"><label for="record-retention-days">处理记录保留天数（0 = 永久保留）</label><input type="number" id="record-retention-days" min="0" max="3650" step="1"><span class="hint">超过该天数的折叠记录会自动删除，以节省日志占用；只删插件写入的 [magpie-turn-fold] 标记行，Magpie 其他日志不动。也可在记录页手动删除。</span></div>
     <label class="check"><input type="checkbox" id="rotate-cache-key"><span>handoff 时轮换 <code>prompt_cache_key</code></span></label>
     <label class="check"><input type="checkbox" id="log-compactions"><span>在 Magpie 日志里记录每次折叠（只记 provider / 模式 / run 数，不记正文）</span></label>
   </section>
@@ -178,6 +179,7 @@
     $("origins-input").value = Array.isArray(c.origins) ? c.origins.join("\n") : "";
     $("max-digest-chars").value = c.maxDigestChars != null ? c.maxDigestChars : 18000;
     $("max-transcript-chars").value = c.maxTranscriptChars != null ? c.maxTranscriptChars : 0;
+    $("record-retention-days").value = c.recordRetentionDays != null ? c.recordRetentionDays : 30;
     $("enabled-toggle").checked = c.enabled !== false;
     $("rotate-cache-key").checked = c.rotateCacheKeyOnHandoff !== false;
     $("log-compactions").checked = c.logCompactions !== false;
@@ -201,6 +203,7 @@
       maxDigestChars: clampInt($("max-digest-chars").value, 18000, 2000, 60000),
       maxTranscriptChars: Number($("max-transcript-chars").value) === 0 ? 0 : clampInt($("max-transcript-chars").value, 0, 2000, 2000000),
       logCompactions: $("log-compactions").checked,
+      recordRetentionDays: clampInt($("record-retention-days").value, 30, 0, 3650),
     };
   }
   function toast(msg, isErr) { var t = $("toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err" : ""); setTimeout(function () { if (t.textContent === msg) t.textContent = ""; }, 5000); }

@@ -21,6 +21,7 @@ export const DEFAULTS = {
   maxDigestChars: 18000,
   maxTranscriptChars: 0,
   logCompactions: true,
+  recordRetentionDays: 30,
 };
 
 const FOLD_MODES = new Set(["digest", "transcript", "handoff", "warn"]);
@@ -62,6 +63,9 @@ export function normalizeOptions(raw) {
     maxTranscriptChars: src.maxTranscriptChars === 0 ? 0
       : clampInt(src.maxTranscriptChars, DEFAULTS.maxTranscriptChars, 2000, 2000000),
     logCompactions: src.logCompactions !== false,
+    // 0 = keep records forever. The local service removes older marked log
+    // lines on start/hourly and on demand from the records page.
+    recordRetentionDays: clampInt(src.recordRetentionDays, DEFAULTS.recordRetentionDays, 0, 3650),
   };
 }
 

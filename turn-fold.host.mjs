@@ -12,6 +12,7 @@ import { readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import { findFoldLog, parseFoldRecords, readLogTail } from "./src/fold-log.mjs";
+import { AUTO_PRUNE_INTERVAL_MS, pruneLogFile, retentionCutoff } from "./src/records-retention.mjs";
 import { renderRecordsPage } from "./src/records-page.mjs";
 import { normalizeOptions, DEFAULTS } from "./src/options.mjs";
 import { clampInt } from "./src/shared.mjs";
@@ -25,7 +26,8 @@ const services = new Map();
 const activeServers = new Set();
 let cache = { at: 0, file: "", records: [], error: "" };
 let hostOptions = {};
-const hits = { fetch: 0, iframe: 0, jsonp: 0 };
+let lastAutoPrune = { file: "", at: 0 };
+const hits = { fetch: 0, iframe: 0, jsonp: 0, prune: 0 };
 
 // The settings page persists through this host by writing the plugin's options
 // into plugins.json directly. Magpie watches that file and restarts this host
@@ -141,15 +143,49 @@ function hostAllowed(req) {
   return bare === "127.0.0.1" || bare === "localhost" || bare === "[::1]" || bare.endsWith(".localhost");
 }
 
+function retentionDaysOf(options) {
+  return clampInt(options?.recordRetentionDays, DEFAULTS.recordRetentionDays, 0, 3650);
+}
+
+function recordLogOf(options) {
+  const recordLog = typeof options?.recordLog === "string" ? options.recordLog : "";
+  return findFoldLog(recordLog || options?.appLog);
+}
+
+// Options saved through the settings page live in hostOptions between host
+// restarts; the closure passed to the server has the startup snapshot.
+function currentOptions(options) {
+  return { ...(options || {}), ...(hostOptions || {}) };
+}
+
+// Auto cleanup runs at most once an hour per log file. It only ever removes
+// lines this plugin wrote; the rest of Magpie's app.log is left byte for byte.
+async function autoPruneOnce(options, now) {
+  const days = retentionDaysOf(options);
+  if (days <= 0) return null;
+  const file = recordLogOf(options);
+  if (!file) return null;
+  if (lastAutoPrune.file === file && now - lastAutoPrune.at < AUTO_PRUNE_INTERVAL_MS) return null;
+  lastAutoPrune = { file, at: now };
+  try {
+    const result = await pruneLogFile(file, { cutoffMs: retentionCutoff(days, now), waitQuietMs: 300 });
+    if (result.removed) cache = { at: 0, file: "", records: [], error: "" };
+    return result;
+  } catch {
+    // Retention must never stop the records page from reading the log.
+    return null;
+  }
+}
+
 async function recordsOf(options) {
   const now = Date.now();
-  const recordLog = typeof options?.recordLog === "string" ? options.recordLog : "";
-  const file = findFoldLog(recordLog || options?.appLog);
-  if (cache.at && now - cache.at < 1000 && cache.file === file) return cache;
+  const file = recordLogOf(options);
   if (!file) {
     cache = { at: now, file: "", records: [], error: "没有找到 Magpie 的 app.log" };
     return cache;
   }
+  await autoPruneOnce(currentOptions(options), now);
+  if (cache.at && now - cache.at < 1000 && cache.file === file) return cache;
   try {
     const records = parseFoldRecords(await readLogTail(file, 5000)).slice(-500);
     cache = { at: now, file, records, error: "" };
@@ -181,7 +217,7 @@ const MAX_ATTEMPTS = 75;
 const RETRY_MS = 300;
 
 function createRecordsServer(port, options) {
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
     if (!hostAllowed(req)) {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
@@ -237,6 +273,74 @@ function createRecordsServer(port, options) {
       }
       res.writeHead(405, { allow: "GET, HEAD, POST", "content-type": "text/plain; charset=utf-8" });
       res.end("method not allowed");
+      return;
+    }
+    if (url.pathname === "/records/prune") {
+      if (req.method !== "POST") {
+        res.writeHead(405, { allow: "POST, OPTIONS", "content-type": "text/plain; charset=utf-8" });
+        res.end("method not allowed");
+        return;
+      }
+      // Deletion edits Magpie's own log, so unlike the read endpoints this
+      // one refuses non-local page origins and simple (non-JSON) requests.
+      // Magpie's sandboxed frame shows up as the opaque origin "null".
+      const origin = String(req.headers.origin || "");
+      if (origin && origin !== "null") {
+        let localOrigin = false;
+        try {
+          const host = new URL(origin).hostname.toLowerCase();
+          localOrigin = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+        } catch { /* malformed origin */ }
+        if (!localOrigin) {
+          sendJson(res, 403, { error: "仅允许本机页面删除记录" });
+          return;
+        }
+      }
+      if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+        sendJson(res, 415, { error: "需要 application/json 请求体" });
+        return;
+      }
+      let raw;
+      try { raw = await readBody(req, 64 * 1024); }
+      catch { sendJson(res, 400, { error: "请求体过大或读取失败" }); return; }
+      let body = {};
+      if (raw.trim()) {
+        try { body = JSON.parse(raw); }
+        catch (error) { sendJson(res, 400, { error: "无效的 JSON：" + (error?.message || error) }); return; }
+      }
+      if (!body || typeof body !== "object") { sendJson(res, 400, { error: "需要 JSON 对象" }); return; }
+      const live = currentOptions(options);
+      const all = body.all === true;
+      const days = all ? 0 : clampInt(body.olderThanDays, retentionDaysOf(live), 0, 3650);
+      if (!all && days <= 0) {
+        sendJson(res, 400, { error: "未设置保留天数：请选择删除范围，或在设置里启用记录保留" });
+        return;
+      }
+      const file = recordLogOf(live);
+      if (!file) { sendJson(res, 404, { error: "没有找到 Magpie 的 app.log" }); return; }
+      try {
+        hits.prune++;
+        const now = Date.now();
+        const result = await pruneLogFile(file, {
+          all,
+          cutoffMs: all ? -Infinity : retentionCutoff(days, now),
+          waitQuietMs: 600,
+        });
+        cache = { at: 0, file: "", records: [], error: "" };
+        lastAutoPrune = { file, at: now };
+        sendJson(res, 200, {
+          ok: true,
+          all,
+          days,
+          removed: result.removed,
+          freed: result.freed,
+          bytesBefore: result.bytesBefore,
+          bytesAfter: result.bytesAfter,
+          logPath: file,
+        });
+      } catch (error) {
+        sendJson(res, 500, { error: "删除失败：" + (error?.message || error) });
+      }
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -310,6 +414,7 @@ function createRecordsServer(port, options) {
       now: new Date().toLocaleString("zh-CN", { hour12: false }),
     }), port);
   });
+  return server;
 }
 
 // Resolve on the first listening/error event; never rejects, so retries can run.
@@ -350,6 +455,13 @@ function start(options = {}) {
         // page can reach it at any time, not only right after start.
         activeServers.add(server);
         server.on("close", () => activeServers.delete(server));
+        // Hourly automatic retention while the host is running. Page loads also
+        // trigger a throttled pass; both only remove this plugin's record lines.
+        const timer = setInterval(() => {
+          void autoPruneOnce(currentOptions(options), Date.now());
+        }, AUTO_PRUNE_INTERVAL_MS);
+        if (typeof timer.unref === "function") timer.unref();
+        server.on("close", () => clearInterval(timer));
         console.log("[magpie-turn-fold] records service on http://127.0.0.1:" + port + "/");
         return { port, listening: true };
       }

@@ -46,6 +46,7 @@ test("the package exposes a local service, one page, and no panels", async () =>
   assert.equal(pkg.magpie.panels, undefined);
   assert.deepEqual(pkg.magpie.page.service, { port: 3479, option: "recordPort" });
   assert.equal(pkg.magpie.options.recordPort, 3479);
+  assert.equal(pkg.magpie.options.recordRetentionDays, 30);
   assert.equal(pkg.magpie.options.recordRefreshSeconds, undefined);
   const hostSource = await readFile(path.join(root, "turn-fold.host.mjs"), "utf8");
   // The host writes settings to plugins.json, but must never bake record
@@ -68,19 +69,21 @@ test("the records page lists folds, skips, controls and a settings link", () => 
   assert.match(html, /invalid &amp; alternation/);
   assert.match(html, /&lt;x&gt;/);
   assert.match(html, /href="settings"/);
-  for (const id of ["f-hours", "f-provider", "f-event", "f-sort", "f-pagesize", "f-refresh", "f-seconds", "records-btn", "page-prev", "page-next"]) {
+  for (const id of ["f-hours", "f-provider", "f-event", "f-sort", "f-pagesize", "f-refresh", "f-seconds", "records-btn", "f-prune", "prune-btn", "retention-hint", "page-prev", "page-next"]) {
     assert.match(html, new RegExp('id="' + id + '"'));
   }
   assert.match(html, /value="24" selected/);
   assert.match(html, /setTimeout/);
   assert.doesNotMatch(html, /history\.back|location\.assign|records-data/);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotThrow(() => new vm.Script(script), "inline records script must parse");
 });
 
 test("the settings page is self-contained and talks only to config.json", async () => {
   const html = await readFile(path.join(pageDir, "settings.html"), "utf8");
   assert.match(html, /id="save-btn"/);
   assert.match(html, /id="enabled-toggle"/);
-  for (const id of ["max-runs", "keep-recent", "providers-input", "origins-input", "record-port", "provider-chips"]) {
+  for (const id of ["max-runs", "keep-recent", "providers-input", "origins-input", "record-port", "record-retention-days", "provider-chips"]) {
     assert.match(html, new RegExp('id="' + id + '"'));
   }
   assert.match(html, /config\.json/);
