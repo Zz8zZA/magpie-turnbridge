@@ -83,7 +83,7 @@ test("the settings page is self-contained and talks only to config.json", async 
   const html = await readFile(path.join(pageDir, "settings.html"), "utf8");
   assert.match(html, /id="save-btn"/);
   assert.match(html, /id="enabled-toggle"/);
-  for (const id of ["max-runs", "keep-recent", "providers-input", "origins-input", "record-port", "record-retention-days", "provider-chips"]) {
+  for (const id of ["max-runs", "keep-recent", "providers-input", "origins-input", "record-port", "record-retention-days", "max-transcript-tool-output", "max-transcript-tool-args", "transcript-truncate", "cache-key-affinity", "provider-chips"]) {
     assert.match(html, new RegExp('id="' + id + '"'));
   }
   assert.match(html, /config\.json/);
@@ -109,7 +109,7 @@ test("the local service serves records, the settings page and reads config", asy
     '2026/12/08 10:00:01 middleware x [info]: [magpie-turn-fold] {"event":"fold","protocol":"responses","provider":"example-responses","mode":"digest","before":100,"after":45,"epoch":1,"cut":55}',
   ].join("\n"));
   try {
-    const started = await host.server(null, { recordPort: port, recordLog: log, recordCli: false });
+    const started = await host.server(null, { recordPort: port, recordLog: log, recordCli: false, pluginsFile: path.join(directory, "plugins.json") });
     assert.deepEqual(started, {});
     assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
 
@@ -124,6 +124,8 @@ test("the local service serves records, the settings page and reads config", asy
     assert.equal(settings.status, 200);
     const settingsHtml = await settings.text();
     assert.match(settingsHtml, /id="save-btn"/);
+    const token = /window\.__TURN_FOLD_TOKEN__="([a-f0-9]{48})"/.exec(settingsHtml)?.[1];
+    assert.ok(token, "the served settings page carries a control token");
 
     const providers = await fetch(`http://127.0.0.1:${port}/providers.json`).then((r) => r.json());
     assert.ok(Array.isArray(providers.providers));
@@ -132,9 +134,16 @@ test("the local service serves records, the settings page and reads config", asy
     assert.equal(config.config.maxRuns, 85);
     assert.equal(config.config.recordPort, port);
 
-    const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
+    const refused = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
       headers: { "content-type": "application/json" },
+      body: JSON.stringify({ foldMode: "handoff" }),
+    });
+    assert.equal(refused.status, 403, "a config write needs the page token");
+
+    const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-turn-fold-token": token },
       body: JSON.stringify({ foldMode: "handoff", maxRuns: 90, keepRecentRuns: 20, providers: ["p1"], origins: [] }),
     }).then((r) => r.json());
     assert.equal(saved.config.foldMode, "handoff");
@@ -172,7 +181,7 @@ test("the local service retries while its port is briefly held", { timeout: 15_0
   await writeFile(log, "");
   setTimeout(() => blocker.close(), 600);
   try {
-    const started = await host.server(null, { recordPort: port, recordLog: log, recordCli: false });
+    const started = await host.server(null, { recordPort: port, recordLog: log, recordCli: false, pluginsFile: path.join(directory, "plugins.json") });
     assert.deepEqual(started, {});
     assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
   } finally {
@@ -187,7 +196,7 @@ test("new log records appear without rewriting snapshots or restarting the servi
   const log = path.join(directory, "app.log");
   await writeFile(log, "");
   try {
-    await host.server(null, { recordPort: port, recordLog: log, recordCli: false });
+    await host.server(null, { recordPort: port, recordLog: log, recordCli: false, pluginsFile: path.join(directory, "plugins.json") });
     const before = await fetch(`http://127.0.0.1:${port}/records.json`).then((r) => r.json());
     assert.deepEqual(before.records, []);
     await writeFile(log, '2026/12/08 10:00:01 middleware x [info]: [magpie-turn-fold] {"event":"fold","provider":"live-provider","before":100,"after":45}');

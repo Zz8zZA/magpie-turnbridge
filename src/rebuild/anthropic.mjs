@@ -73,16 +73,18 @@ function alternationValid(messages) {
   return true;
 }
 
-export function rebuildAnthropic(body, options) {
+export function rebuildAnthropic(body, options, out) {
   const history = body.messages;
   if (!Array.isArray(history) || history.length === 0) return undefined;
 
   const { turns, firstModelIdx, runs } = segmentTurns("anthropic", history);
+  if (out) { out.protocol = "anthropic"; out.mode = options.foldMode; out.runs = runs; }
   if (firstModelIdx < 0 || runs < options.maxRuns) return undefined;
 
   const cut = computeCut(runs, options);
   if (!cut) return undefined;
   const cutTurns = Math.min(cut.cutTurns, runs - 1);
+  if (out) { out.epoch = cut.epoch; out.cutTurns = cutTurns; }
   const rawCutIdx = turns[cutTurns - 1].afterToolsEnd + 1;
   if (!(rawCutIdx > firstModelIdx && rawCutIdx < history.length)) return undefined;
 
@@ -100,6 +102,7 @@ export function rebuildAnthropic(body, options) {
   const meta = { mode: options.foldMode, epoch: cut.epoch, cutTurns, runs };
   const text = buildFoldedText("anthropic", foldedForText, meta, options);
   if (!text) return undefined;
+  if (out) out.text = text;
 
   // Anthropic requires user/assistant alternation. The prefix before the first
   // assistant is a user message, so append the folded text to it rather than
@@ -112,6 +115,7 @@ export function rebuildAnthropic(body, options) {
 
   const merged = mergeConsecutiveUsers(nextMessages);
   const after = segmentTurns("anthropic", merged).runs;
+  if (out) out.after = after;
 
   if (after <= 0 || after >= runs || after > options.maxRuns) return undefined;
   if (!alternationValid(merged)) return undefined;

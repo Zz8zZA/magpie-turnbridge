@@ -32,6 +32,13 @@ async function reservePort() {
   return port;
 }
 
+async function controlToken(port) {
+  const html = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text());
+  const token = /window\.__TURN_FOLD_TOKEN__="([a-f0-9]{48})"/.exec(html)?.[1];
+  assert.ok(token, "the records page carries a control token");
+  return token;
+}
+
 function postJson(port, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const request = http.request({
@@ -134,22 +141,33 @@ test("the service deletes old records on demand and keeps recent ones", async ()
   try {
     // recordRetentionDays 0 disables automatic passes so the test controls the
     // only deletion that happens.
-    await host.server(null, { recordPort: port, recordLog: log, recordCli: false, recordRetentionDays: 0 });
+    await host.server(null, {
+      recordPort: port,
+      recordLog: log,
+      recordCli: false,
+      recordRetentionDays: 0,
+      pluginsFile: path.join(directory, "plugins.json"),
+    });
+    const token = await controlToken(port);
+    const auth = { "x-turn-fold-token": token };
 
+    // The page token is required before the handler looks at the body at all.
+    const untokened = await postJson(port, JSON.stringify({ all: true }));
+    assert.equal(untokened.status, 403);
     const missing = await fetch(`http://127.0.0.1:${port}/records/prune`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...auth },
       body: "{}",
     });
     assert.equal(missing.status, 400);
 
     // Deleting edits Magpie's log, so foreign page origins and simple
-    // (non-JSON) posts must not reach the handler.
-    const foreign = await postJson(port, JSON.stringify({ all: true }), { origin: "https://evil.example" });
+    // (non-JSON) posts must not reach the handler even with a leaked token.
+    const foreign = await postJson(port, JSON.stringify({ all: true }), { origin: "https://evil.example", ...auth });
     assert.equal(foreign.status, 403);
-    const simple = await postJson(port, JSON.stringify({ all: true }), { "content-type": "text/plain" });
+    const simple = await postJson(port, JSON.stringify({ all: true }), { "content-type": "text/plain", ...auth });
     assert.equal(simple.status, 415);
-    const sandboxed = await postJson(port, JSON.stringify({ all: true }), { origin: "null" });
+    const sandboxed = await postJson(port, JSON.stringify({ all: true }), { origin: "null", ...auth });
     assert.equal(sandboxed.status, 200, "Magpie's opaque-origin sandbox may delete");
     assert.equal(JSON.parse(sandboxed.body).removed, 2);
 
@@ -158,7 +176,7 @@ test("the service deletes old records on demand and keeps recent ones", async ()
 
     const pruned = await fetch(`http://127.0.0.1:${port}/records/prune`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...auth },
       body: JSON.stringify({ olderThanDays: 30 }),
     });
     assert.equal(pruned.status, 200);
@@ -177,7 +195,7 @@ test("the service deletes old records on demand and keeps recent ones", async ()
 
     const cleared = await fetch(`http://127.0.0.1:${port}/records/prune`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...auth },
       body: JSON.stringify({ all: true }),
     }).then((r) => r.json());
     assert.equal(cleared.removed, 1);
@@ -199,7 +217,13 @@ test("automatic retention removes expired records when records are read", async 
     unrelatedLine(now - 5 * DAY, "still here"),
   ].join("\n") + "\n");
   try {
-    await host.server(null, { recordPort: port, recordLog: log, recordCli: false, recordRetentionDays: 3 });
+    await host.server(null, {
+      recordPort: port,
+      recordLog: log,
+      recordCli: false,
+      recordRetentionDays: 3,
+      pluginsFile: path.join(directory, "plugins.json"),
+    });
     const records = await fetch(`http://127.0.0.1:${port}/records.json`).then((r) => r.json());
     assert.deepEqual(records.records.map((r) => r.provider), ["kept-provider"]);
     const text = await readFile(log, "utf8");

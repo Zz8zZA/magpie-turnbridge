@@ -20,11 +20,16 @@ export const DEFAULTS = {
   rotateCacheKeyOnHandoff: true,
   maxDigestChars: 18000,
   maxTranscriptChars: 0,
+  maxTranscriptToolOutput: 0,
+  maxTranscriptToolArgs: 0,
+  transcriptTruncate: "headTail",
+  cacheKeyAffinity: false,
   logCompactions: true,
   recordRetentionDays: 30,
 };
 
 const FOLD_MODES = new Set(["digest", "transcript", "handoff", "warn"]);
+const TRANSCRIPT_TRUNCATE = new Set(["head", "tail", "headTail"]);
 
 function stringList(value, fallback) {
   if (!Array.isArray(value)) return fallback.slice();
@@ -46,6 +51,8 @@ export function normalizeOptions(raw) {
   const maxRuns = clampInt(src.maxRuns, DEFAULTS.maxRuns, 12, 999);
   const keepRecentRuns = clampInt(src.keepRecentRuns, DEFAULTS.keepRecentRuns, 4, Math.max(4, maxRuns - 5));
   const handoffKeepRuns = clampInt(src.handoffKeepRuns, DEFAULTS.handoffKeepRuns, 4, Math.max(4, maxRuns - 5));
+  const transcriptTruncate = TRANSCRIPT_TRUNCATE.has(src.transcriptTruncate)
+    ? src.transcriptTruncate : DEFAULTS.transcriptTruncate;
 
   return {
     enabled: src.enabled !== false,
@@ -62,6 +69,11 @@ export function normalizeOptions(raw) {
     maxDigestChars: clampInt(src.maxDigestChars, DEFAULTS.maxDigestChars, 2000, 60000),
     maxTranscriptChars: src.maxTranscriptChars === 0 ? 0
       : clampInt(src.maxTranscriptChars, DEFAULTS.maxTranscriptChars, 2000, 2000000),
+    // Per-item caps for transcript mode. 0 = keep the item verbatim.
+    maxTranscriptToolOutput: clampInt(src.maxTranscriptToolOutput, 0, 0, 2000000),
+    maxTranscriptToolArgs: clampInt(src.maxTranscriptToolArgs, 0, 0, 2000000),
+    transcriptTruncate,
+    cacheKeyAffinity: src.cacheKeyAffinity === true,
     logCompactions: src.logCompactions !== false,
     // 0 = keep records forever. The local service removes older marked log
     // lines on start/hourly and on demand from the records page.

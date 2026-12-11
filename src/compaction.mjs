@@ -29,6 +29,12 @@ function isCompactionMetadata(body) {
   return false;
 }
 
+// Compaction instructions live at the front (top-level system / first messages).
+// Scanning a whole 500k-token history on every ordinary request is expensive, so
+// cap this secondary check; the last-user-message check above is O(1) and runs
+// first, so a cap here does not change the common detection path.
+const MAX_INSTRUCTION_SCAN = 128;
+
 // Strong, compaction-specific phrases. Used to recognise a summarization request
 // even when the client does not mark it (no path/metadata/kind) and does not put
 // the instruction at the very start of the last user message — e.g. when the
@@ -75,7 +81,9 @@ function instructionText(protocol, body) {
   if (protocol === "anthropic") chunks.push(textOfContent(body.system));
   const messages = Array.isArray(body.input) ? body.input
     : (Array.isArray(body.messages) ? body.messages : []);
-  for (const item of messages) {
+  const limit = Math.min(messages.length, MAX_INSTRUCTION_SCAN);
+  for (let i = 0; i < limit; i++) {
+    const item = messages[i];
     if (isObject(item) && (item.role === "system" || item.role === "developer")) {
       chunks.push(textOfContent(item.content));
     }

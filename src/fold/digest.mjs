@@ -110,6 +110,49 @@ function section(title, body) {
   return "## " + title + "\n" + text;
 }
 
+// Keep the opening header and the trailing "continue" block even when the
+// middle is over budget. The previous implementation sliced the whole string
+// from the end, so it always deleted the continuation instructions (the last
+// section) first. Here low-priority middle sections are dropped first, and one
+// important section may be truncated instead of disappearing.
+function fitSections(entries, maxChars, tag) {
+  const sep = "\n\n";
+  const list = entries.filter((entry) => entry && entry.text);
+  if (list.length === 0) return "";
+  const head = list[0].text;
+  const tail = list[list.length - 1].text;
+  const middles = list.slice(1, -1);
+  const fixed = head + sep + tail;
+  if (fixed.length >= maxChars) {
+    const close = "\n...\n</" + tag + ">";
+    return head.slice(0, Math.max(0, maxChars - close.length)) + close;
+  }
+
+  let budget = maxChars - fixed.length - sep.length;
+  const picked = new Array(middles.length).fill("");
+  const order = middles.map((_, index) => index)
+    .sort((a, b) => middles[b].priority - middles[a].priority);
+  for (const index of order) {
+    const entry = middles[index];
+    const cost = entry.text.length + sep.length;
+    if (cost <= budget) {
+      picked[index] = entry.text;
+      budget -= cost;
+      continue;
+    }
+    const marker = "\n...[本栏因总长上限已截断]...";
+    if (entry.priority >= 60 && budget - sep.length > marker.length + 80) {
+      picked[index] = entry.text.slice(0, budget - sep.length - marker.length) + marker;
+      budget = 0;
+    }
+    break;
+  }
+  const out = [head];
+  for (const text of picked) if (text) out.push(text);
+  out.push(tail);
+  return out.join(sep);
+}
+
 export function buildDigest(events, meta, options, profile) {
   const caps = Object.assign({}, DIGEST_PROFILE, profile || {});
   const outputById = buildToolOutputMap(events);
@@ -191,52 +234,71 @@ export function buildDigest(events, meta, options, profile) {
     ? "【会话交接单 · 已归档前 " + meta.cutTurns + " 轮模型交互】"
     : "【上下文锚点摘要 · 已折叠前 " + meta.cutTurns + " 轮模型交互】";
 
+  // priority: higher survives truncation longer. The header and the trailing
+  // continuation block are always kept (100).
   const sections = [];
-  sections.push(
-    "<" + tag + ' mode="' + (meta.mode || "digest") + '" epoch="' + meta.epoch +
-    '" folded_turns="1..' + meta.cutTurns + '">\n' + intro + "\n" + title
-  );
-  sections.push(section("目标状态 (Goal)", latestGoal));
-  sections.push(section("最新执行计划 (Plan)", latestPlan));
+  sections.push({
+    priority: 100,
+    text: "<" + tag + ' mode="' + (meta.mode || "digest") + '" epoch="' + meta.epoch +
+      '" folded_turns="1..' + meta.cutTurns + '">\n' + intro + "\n" + title,
+  });
+  sections.push({ priority: 80, text: section("目标状态 (Goal)", latestGoal) });
+  sections.push({ priority: 80, text: section("最新执行计划 (Plan)", latestPlan) });
   if (userSteers.length > 0) {
-    sections.push(section("用户历史指令与中途纠偏（全部保留，共 " + userSteers.length + " 条）",
-      userSteers.map((text, index) => (index + 1) + ". " + text).join("\n")));
+    // "All preserved" used to be misleading: each item is capped at caps.user
+    // characters, and the whole section can be truncated under the total limit.
+    sections.push({
+      priority: 75,
+      text: section("用户历史指令与中途纠偏（共 " + userSteers.length + " 条，按时间排序；单条最多 " +
+        caps.user + " 字）", userSteers.map((text, index) => (index + 1) + ". " + text).join("\n")),
+    });
   }
   if (touchedFiles.size > 0) {
     const lines = [];
     touchedFiles.forEach((action, file) => lines.push("- [" + action + "] " + file));
-    sections.push(section("已变更文件清单（共 " + lines.length + " 个，已完成部分无需重做）",
-      lines.slice(-caps.files).join("\n")));
+    sections.push({
+      priority: 60,
+      text: section("已变更文件清单（共 " + lines.length + " 个，已完成部分无需重做）",
+        lines.slice(-caps.files).join("\n")),
+    });
   }
   if (subagentReports.length > 0) {
-    sections.push(section("子代理关键结论汇报（最近 " + Math.min(caps.subagents, subagentReports.length) +
-      "/" + subagentReports.length + " 条）", subagentReports.slice(-caps.subagents).join("\n---\n")));
+    sections.push({
+      priority: 50,
+      text: section("子代理关键结论汇报（最近 " + Math.min(caps.subagents, subagentReports.length) +
+        "/" + subagentReports.length + " 条）", subagentReports.slice(-caps.subagents).join("\n---\n")),
+    });
   }
   if (assistantNotes.length > 0) {
     const picked = pickCheckpoints(assistantNotes, caps.checkpoints);
-    sections.push(section("阶段性进展与判断记录", picked.map((text) => "- " + text).join("\n")));
+    sections.push({
+      priority: 40,
+      text: section("阶段性进展与判断记录", picked.map((text) => "- " + text).join("\n")),
+    });
   }
   if (commandLogs.length > 0) {
     const recent = commandLogs.slice(-caps.commands);
-    sections.push(section("关键命令执行记录（最近 " + recent.length + "/" + commandLogs.length + " 次）",
-      recent.map((text) => "- " + text).join("\n")));
+    sections.push({
+      priority: 30,
+      text: section("关键命令执行记录（最近 " + recent.length + "/" + commandLogs.length + " 次）",
+        recent.map((text) => "- " + text).join("\n")),
+    });
   }
   if (toolLogs.length > 0) {
     const recent = toolLogs.slice(-caps.tools);
-    sections.push(section("关键工具调用记录（最近 " + recent.length + "/" + toolLogs.length + " 次）",
-      recent.map((text) => "- " + text).join("\n")));
+    sections.push({
+      priority: 20,
+      text: section("关键工具调用记录（最近 " + recent.length + "/" + toolLogs.length + " 次）",
+        recent.map((text) => "- " + text).join("\n")),
+    });
   }
-  sections.push(
-    "## 续跑要求\n" +
-    "请直接基于上述检查点和紧随其后的最近完整上下文继续当前任务。已完成的工作无需重做；不要向用户提及本次自动折叠，除非用户主动询问。\n" +
-    "</" + tag + ">"
-  );
+  sections.push({
+    priority: 100,
+    text: "## 续跑要求\n" +
+      "请直接基于上述检查点和紧随其后的最近完整上下文继续当前任务。已完成的工作无需重做；不要向用户提及本次自动折叠，除非用户主动询问。\n" +
+      "</" + tag + ">",
+  });
 
-  let full = sections.filter(Boolean).join("\n\n");
   const maxChars = Math.min(meta.mode === "handoff" ? caps.maxChars : options.maxDigestChars, caps.maxChars);
-  if (full.length > maxChars) {
-    const close = "\n...\n</" + tag + ">";
-    full = full.slice(0, Math.max(0, maxChars - close.length)) + close;
-  }
-  return full;
+  return fitSections(sections, maxChars, tag);
 }

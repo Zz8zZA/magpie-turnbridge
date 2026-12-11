@@ -18,5 +18,10 @@
   "rotateCacheKeyOnHandoff": true,
   "maxDigestChars": 18000,
   "maxTranscriptChars": 0,
-  "logCompactions": true
+  "maxTranscriptToolOutput": 0,
+  "maxTranscriptToolArgs": 0,
+  "transcriptTruncate": "headTail",
+  "cacheKeyAffinity": false,
+  "logCompactions": true,
+  "recordRetentionDays": 30
 }

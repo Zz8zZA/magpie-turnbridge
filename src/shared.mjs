@@ -14,6 +14,37 @@ export function clampInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
+// FNV-1a 32-bit: a tiny, stable, runtime-free hash for cache-affinity keys and
+// fold-log fingerprints. Not cryptographic; a collision only means two
+// conversations may share a routing hint, which is harmless.
+export function hash32(text) {
+  let h = 0x811c9dc5;
+  const s = String(text == null ? "" : text);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+// Derive a stable prompt_cache_key from the parts of a request that do not
+// change across fold epochs: model, instructions, tool definitions and the
+// first prefix message. Folded history and the recent tail are excluded, so
+// the key stays constant while the conversation continues.
+export function cacheAffinityKey(body, prefix) {
+  const parts = [];
+  if (body && typeof body.model === "string") parts.push(body.model);
+  if (body && typeof body.instructions === "string") parts.push(body.instructions.slice(0, 4000));
+  if (body && Array.isArray(body.tools)) {
+    try { parts.push(JSON.stringify(body.tools).slice(0, 8000)); } catch { /* ignore */ }
+  }
+  const first = Array.isArray(prefix) && prefix.length > 0 ? prefix[0] : null;
+  if (first !== null) {
+    try { parts.push(JSON.stringify(first).slice(0, 4000)); } catch { /* ignore */ }
+  }
+  return "tf-" + hash32(parts.join("\n"));
+}
+
 export function safeJsonParse(raw, maxLength) {
   if (typeof raw !== "string" || !raw) return null;
   if (maxLength && raw.length > maxLength) return null;

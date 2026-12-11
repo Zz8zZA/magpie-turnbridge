@@ -8,6 +8,8 @@
 // middleware reads those options per request through ctx.options.
 
 import { createServer } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -26,7 +28,8 @@ const services = new Map();
 const activeServers = new Set();
 let cache = { at: 0, file: "", records: [], error: "" };
 let hostOptions = {};
-let lastAutoPrune = { file: "", at: 0 };
+let lastAutoPrune = { file: "", at: 0, removed: 0, freed: 0, error: "" };
+let autoPruneInFlight = false;
 const hits = { fetch: 0, iframe: 0, jsonp: 0, prune: 0 };
 
 // The settings page persists through this host by writing the plugin's options
@@ -38,6 +41,55 @@ const hits = { fetch: 0, iframe: 0, jsonp: 0, prune: 0 };
 function pluginsFile() {
   return typeof hostOptions.pluginsFile === "string" && hostOptions.pluginsFile
     ? hostOptions.pluginsFile : DEFAULT_PLUGINS_FILE;
+}
+
+// Mutating requests (saving settings, deleting records) need a token that only
+// the pages served by this host know. It is embedded into every page we serve
+// and sent back in `x-turn-fold-token`; a cross-site page can neither read that
+// HTML across origins nor make a null-origin iframe read it for it.
+//
+// This is a CSRF guard, not user authentication: any local process can read the
+// token file (or edit plugins.json directly), and listening on 127.0.0.1 is
+// still the primary boundary. Persisted next to plugins.json so the host
+// restart that follows a save does not invalidate pages that are already open.
+const CONTROL_TOKEN_RE = /^[a-f0-9]{48}$/;
+
+function controlTokenFile() {
+  return path.join(path.dirname(pluginsFile()), "turn-fold-host.token");
+}
+
+function loadControlToken() {
+  const file = controlTokenFile();
+  try {
+    const token = readFileSync(file, "utf8").trim();
+    if (CONTROL_TOKEN_RE.test(token)) return token;
+  } catch { /* create one below */ }
+  const token = randomBytes(24).toString("hex");
+  try {
+    writeFileSync(file, token + "\n", { mode: 0o600 });
+  } catch {
+    // The pages still work, but a host restart (which follows every save) would
+    // rotate an in-memory token and require reloading the page.
+    console.warn("[magpie-turn-fold] could not persist the control token: " + file);
+  }
+  return token;
+}
+
+function controlTokenValid(req, token) {
+  const given = String(req.headers["x-turn-fold-token"] || "");
+  if (!token || given.length !== token.length) return false;
+  try {
+    return timingSafeEqual(Buffer.from(given, "utf8"), Buffer.from(token, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+function injectControlToken(html, token) {
+  const script = `<script>window.__TURN_FOLD_TOKEN__=${JSON.stringify(String(token || ""))};</script>`;
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, script + "</head>");
+  if (/<head(\s[^>]*)?>/i.test(html)) return html.replace(/<head(\s[^>]*)?>/i, (match) => match + script);
+  return script + html;
 }
 
 function findEntry(list) {
@@ -166,15 +218,43 @@ async function autoPruneOnce(options, now) {
   const file = recordLogOf(options);
   if (!file) return null;
   if (lastAutoPrune.file === file && now - lastAutoPrune.at < AUTO_PRUNE_INTERVAL_MS) return null;
-  lastAutoPrune = { file, at: now };
+  if (autoPruneInFlight) return null;
+  autoPruneInFlight = true;
   try {
     const result = await pruneLogFile(file, { cutoffMs: retentionCutoff(days, now), waitQuietMs: 300 });
     if (result.removed) cache = { at: 0, file: "", records: [], error: "" };
+    // Record the outcome after the attempt, not before it: the records page can
+    // then tell "cleaned now" from "skipped or failed", instead of always
+    // showing a last-run time that proves nothing.
+    lastAutoPrune = { file, at: now, removed: result.removed, freed: result.freed, error: "" };
     return result;
-  } catch {
+  } catch (error) {
     // Retention must never stop the records page from reading the log.
+    lastAutoPrune = {
+      file,
+      at: now,
+      removed: 0,
+      freed: 0,
+      error: error && error.message ? error.message : String(error),
+    };
     return null;
+  } finally {
+    autoPruneInFlight = false;
   }
+}
+
+// Surfaced on /config.json so the records page can show why automatic cleanup
+// did not happen (for example a log larger than the in-place rewrite limit).
+function retentionState(config) {
+  const days = retentionDaysOf(config);
+  return {
+    days,
+    lastAt: lastAutoPrune.at || 0,
+    lastFile: lastAutoPrune.file || "",
+    lastRemoved: lastAutoPrune.removed || 0,
+    lastFreed: lastAutoPrune.freed || 0,
+    lastError: days > 0 ? lastAutoPrune.error || "" : "",
+  };
 }
 
 async function recordsOf(options) {
@@ -195,7 +275,7 @@ async function recordsOf(options) {
   return cache;
 }
 
-function sendHtml(res, status, html, port) {
+function sendHtml(res, status, html, port, controlToken) {
   // Magpie renders plugin service pages inside a sandboxed frame, so this page's
   // origin is opaque ("null"). `connect-src 'self'` would match nothing there and
   // silently block every fetch to this loopback service (settings load + save).
@@ -210,13 +290,14 @@ function sendHtml(res, status, html, port) {
     "referrer-policy": "no-referrer",
     "content-security-policy": policy,
   });
-  res.end(html);
+  res.end(injectControlToken(html, controlToken));
 }
 
 const MAX_ATTEMPTS = 75;
 const RETRY_MS = 300;
 
 function createRecordsServer(port, options) {
+  const controlToken = loadControlToken();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
     if (!hostAllowed(req)) {
@@ -231,7 +312,7 @@ function createRecordsServer(port, options) {
       res.writeHead(204, {
         "access-control-allow-origin": req.headers.origin || "*",
         "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
-        "access-control-allow-headers": "content-type",
+        "access-control-allow-headers": "content-type, x-turn-fold-token",
         "access-control-max-age": "600",
         "vary": "Origin",
       });
@@ -242,10 +323,23 @@ function createRecordsServer(port, options) {
       if (req.method === "GET" || req.method === "HEAD") {
         const live = hostOptions.recordCli === false ? null : await readOptionsFromDisk();
         const base = { ...DEFAULTS, recordPort: DEFAULT_PORT, ...hostOptions };
-        sendJson(res, 200, { config: live ? { ...base, ...live } : base });
+        const config = live ? { ...base, ...live } : base;
+        sendJson(res, 200, { config, retention: retentionState(config) });
         return;
       }
       if (req.method === "POST") {
+        // Saving settings changes what the plugin does to future requests, so it
+        // needs the page token even though reading the config stays open. Without
+        // this, any web page could POST a JSON body here (a "simple" request
+        // needs no preflight when it uses text/plain) and disable the plugin.
+        if (!controlTokenValid(req, controlToken)) {
+          sendJson(res, 403, { error: "缺少或错误的控制令牌，请刷新页面后重试" });
+          return;
+        }
+        if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+          sendJson(res, 415, { error: "需要 application/json 请求体" });
+          return;
+        }
         let body;
         try { body = JSON.parse(await readBody(req, 64 * 1024)); }
         catch (error) { sendJson(res, 400, { error: "无效的 JSON：" + (error?.message || error) }); return; }
@@ -282,8 +376,13 @@ function createRecordsServer(port, options) {
         return;
       }
       // Deletion edits Magpie's own log, so unlike the read endpoints this
-      // one refuses non-local page origins and simple (non-JSON) requests.
-      // Magpie's sandboxed frame shows up as the opaque origin "null".
+      // one requires the page token and refuses non-local page origins and
+      // simple (non-JSON) requests. Magpie's sandboxed frame shows up as the
+      // opaque origin "null".
+      if (!controlTokenValid(req, controlToken)) {
+        sendJson(res, 403, { error: "缺少或错误的控制令牌，请刷新页面后重试" });
+        return;
+      }
       const origin = String(req.headers.origin || "");
       if (origin && origin !== "null") {
         let localOrigin = false;
@@ -392,7 +491,7 @@ function createRecordsServer(port, options) {
     if (url.pathname === "/settings" || url.pathname === "/settings/") {
       try {
         const html = await readFile(SETTINGS_FILE, "utf8");
-        sendHtml(res, 200, html, port);
+        sendHtml(res, 200, html, port, controlToken);
       } catch (error) {
         res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
         res.end("settings unavailable: " + (error?.message || error));
@@ -412,7 +511,7 @@ function createRecordsServer(port, options) {
       logPath: state.file ? state.file + (state.error ? " (" + state.error + ")" : "") : state.error,
       error: state.error,
       now: new Date().toLocaleString("zh-CN", { hour12: false }),
-    }), port);
+    }), port, controlToken);
   });
   return server;
 }

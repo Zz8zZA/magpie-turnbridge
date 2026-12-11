@@ -277,22 +277,30 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
       if (n < 1048576) return (n/1024).toFixed(1) + " KB";
       return (n/1048576).toFixed(1) + " MB";
     }
-    function configurePrune(days) {
+    function configurePrune(days, retention) {
       var exists=Array.prototype.some.call(pruneSel.options,function (o) { return Number(o.value) === days; });
       if (days > 0 && !exists) {
         var opt=document.createElement("option"); opt.value=String(days); opt.textContent="超过 " + days + " 天";
         pruneSel.insertBefore(opt,pruneSel.lastElementChild);
       }
       if (days > 0) pruneSel.value=String(days);
-      document.getElementById("retention-hint").textContent = days > 0
+      var hint = days > 0
         ? "自动保留 " + days + " 天：插件启动时和每小时自动删除更早的折叠记录。"
         : "自动清理已关闭（0 = 永久保留），可用右侧按钮手动删除。";
+      if (retention && retention.lastError) {
+        hint += " 上次自动清理未完成：" + retention.lastError + "（可手动删除或稍后重试）。";
+      } else if (retention && retention.lastAt) {
+        var when = new Date(retention.lastAt).toLocaleString("zh-CN", { hour12: false });
+        hint += " 上次自动清理于 " + when + "，删除 " + (retention.lastRemoved || 0) + " 条" +
+          (retention.lastRemoved ? "，释放 " + formatBytes(retention.lastFreed || 0) : "") + "。";
+      }
+      document.getElementById("retention-hint").textContent = hint;
     }
     async function loadRetention() {
       try {
         var j=await fetch("config.json?t=" + Date.now(),{cache:"no-store"}).then(function (r) { return r.json(); });
         var days=Number(j && j.config ? j.config.recordRetentionDays : 30);
-        configurePrune(Number.isFinite(days) && days >= 0 ? days : 30);
+        configurePrune(Number.isFinite(days) && days >= 0 ? days : 30, j && j.retention);
       } catch (e) {
         document.getElementById("retention-hint").textContent="自动保留期限读取失败，可在设置页查看。";
       }
@@ -304,7 +312,8 @@ export function renderRecordsPage({ records, logPath, now, error = "" }) {
       var message;
       try {
         var body=days === 0 ? JSON.stringify({all:true}) : JSON.stringify({olderThanDays:days});
-        var response=await fetch("records/prune",{method:"POST",headers:{"content-type":"application/json"},body:body});
+        var token=window.__TURN_FOLD_TOKEN__||"";
+        var response=await fetch("records/prune",{method:"POST",headers:{"content-type":"application/json","x-turn-fold-token":token},body:body});
         var json=await response.json();
         if (!response.ok || (json && json.error)) throw new Error((json && json.error) || ("HTTP " + response.status));
         message=(json.removed ? "已删除 " + json.removed + " 条记录" : "没有符合条件的记录") + "，释放 " + formatBytes(json.freed || 0) + "。";

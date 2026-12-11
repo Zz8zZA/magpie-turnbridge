@@ -1,4 +1,4 @@
-import { isObject, isPlainUserContent, textFromContent } from "../shared.mjs";
+import { isObject, isPlainUserContent, textFromContent, cacheAffinityKey } from "../shared.mjs";
 import { segmentTurns } from "../count.mjs";
 import { computeCut } from "../cut.mjs";
 import { buildFoldedText } from "../fold/index.mjs";
@@ -8,34 +8,52 @@ function isSystemOrDeveloper(item) {
   return isObject(item) && (item.role === "system" || item.role === "developer");
 }
 
-function removeOrphanToolMessages(folded, tail) {
-  const ids = new Set();
-  const names = new Set();
-  for (const item of folded) {
+// Same idea as the Responses rebuild: rehome a late tool/function message right
+// after the assistant message that issued the call, instead of appending it to
+// the end of the folded span (which would shift its position every epoch).
+function rehomeOrphanToolMessages(folded, tail) {
+  const idIndex = new Map();
+  const nameIndex = new Map();
+  for (let i = 0; i < folded.length; i++) {
+    const item = folded[i];
     if (!isObject(item) || item.role !== "assistant") continue;
     if (Array.isArray(item.tool_calls)) {
       for (const call of item.tool_calls) {
-        if (isObject(call) && typeof call.id === "string" && call.id) ids.add(call.id);
+        if (isObject(call) && typeof call.id === "string" && call.id && !idIndex.has(call.id)) {
+          idIndex.set(call.id, i);
+        }
       }
     }
-    if (isObject(item.function_call) && typeof item.function_call.name === "string") {
-      names.add(item.function_call.name);
+    if (isObject(item.function_call) && typeof item.function_call.name === "string" &&
+      !nameIndex.has(item.function_call.name)) {
+      nameIndex.set(item.function_call.name, i);
     }
   }
-  if (ids.size === 0 && names.size === 0) return tail;
+  if (idIndex.size === 0 && nameIndex.size === 0) return tail;
+
   const kept = [];
+  const inserts = new Map();
+  const add = (at, item) => {
+    if (!inserts.has(at)) inserts.set(at, []);
+    inserts.get(at).push(item);
+  };
   for (const item of tail) {
     if (isObject(item) && item.role === "tool" &&
-      typeof item.tool_call_id === "string" && ids.has(item.tool_call_id)) {
-      folded.push(item);
+      typeof item.tool_call_id === "string" && idIndex.has(item.tool_call_id)) {
+      add(idIndex.get(item.tool_call_id), item);
       continue;
     }
     if (isObject(item) && item.role === "function" &&
-      typeof item.name === "string" && names.has(item.name)) {
-      folded.push(item);
+      typeof item.name === "string" && nameIndex.has(item.name)) {
+      add(nameIndex.get(item.name), item);
       continue;
     }
     kept.push(item);
+  }
+  if (inserts.size === 0) return kept;
+
+  for (const at of [...inserts.keys()].sort((a, b) => b - a)) {
+    folded.splice(at + 1, 0, ...inserts.get(at));
   }
   return kept;
 }
@@ -60,22 +78,24 @@ function mergeConsecutiveUsers(messages, foldIndex) {
   return merged;
 }
 
-export function rebuildChat(body, options) {
+export function rebuildChat(body, options, out) {
   const history = body.messages;
   if (!Array.isArray(history) || history.length === 0) return undefined;
 
   const { turns, firstModelIdx, runs } = segmentTurns("chat", history);
+  if (out) { out.protocol = "chat"; out.mode = options.foldMode; out.runs = runs; }
   if (firstModelIdx < 0 || runs < options.maxRuns) return undefined;
 
   const cut = computeCut(runs, options);
   if (!cut) return undefined;
   const cutTurns = Math.min(cut.cutTurns, runs - 1);
+  if (out) { out.epoch = cut.epoch; out.cutTurns = cutTurns; }
   const rawCutIdx = turns[cutTurns - 1].afterToolsEnd + 1;
   if (!(rawCutIdx > firstModelIdx && rawCutIdx < history.length)) return undefined;
 
   const prefix = history.slice(0, firstModelIdx);
   const folded = history.slice(firstModelIdx, rawCutIdx);
-  const tail = removeOrphanToolMessages(folded, history.slice(rawCutIdx));
+  const tail = rehomeOrphanToolMessages(folded, history.slice(rawCutIdx));
 
   const preserved = [];
   const foldedForText = [];
@@ -87,6 +107,7 @@ export function rebuildChat(body, options) {
   const meta = { mode: options.foldMode, epoch: cut.epoch, cutTurns, runs };
   const text = buildFoldedText("chat", foldedForText, meta, options);
   if (!text) return undefined;
+  if (out) out.text = text;
 
   const foldedMessage = { role: "user", content: text };
   const foldIndex = prefix.length + preserved.length;
@@ -94,14 +115,17 @@ export function rebuildChat(body, options) {
     prefix.concat(preserved, [foldedMessage], tail), foldIndex
   );
   const after = segmentTurns("chat", nextMessages).runs;
+  if (out) out.after = after;
 
   if (after <= 0 || after >= runs || after > options.maxRuns) return undefined;
   if (!validateChat(nextMessages)) return undefined;
 
   const nextBody = Object.assign({}, body, { messages: nextMessages });
-  if (options.foldMode === "handoff" && options.rotateCacheKeyOnHandoff &&
-    typeof nextBody.prompt_cache_key === "string" && nextBody.prompt_cache_key) {
+  const hasKey = typeof nextBody.prompt_cache_key === "string" && nextBody.prompt_cache_key.length > 0;
+  if (options.foldMode === "handoff" && options.rotateCacheKeyOnHandoff && hasKey) {
     nextBody.prompt_cache_key = nextBody.prompt_cache_key + "-tf" + cut.epoch;
+  } else if (options.cacheKeyAffinity && options.foldMode !== "handoff" && !hasKey) {
+    nextBody.prompt_cache_key = cacheAffinityKey(body, prefix);
   }
   return nextBody;
 }

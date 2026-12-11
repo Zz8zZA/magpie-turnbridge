@@ -5,7 +5,7 @@
 // Supported in v0.1: OpenAI Responses, OpenAI Chat Completions, Anthropic
 // Messages. Gemini requests pass through unchanged.
 
-import { isObject } from "./src/shared.mjs";
+import { isObject, hash32 } from "./src/shared.mjs";
 import { normalizeOptions, providerMatches } from "./src/options.mjs";
 import { detectProtocol, supportsFold } from "./src/detect.mjs";
 import { isCompactionRequest } from "./src/compaction.mjs";
@@ -42,17 +42,20 @@ function warnMessage(runs, maxRuns) {
     "。请先压缩上下文（例如执行 /compact，或新建会话）后再继续；压缩请求本身会被放行，不会拦截。";
 }
 
-function fold(body, ctx, options, protocol) {
-  if (protocol === "responses") return rebuildResponses(body, options);
-  if (protocol === "chat") return rebuildChat(body, options);
-  if (protocol === "anthropic") return rebuildAnthropic(body, options);
+function fold(body, ctx, options, protocol, out) {
+  if (protocol === "responses") return rebuildResponses(body, options, out);
+  if (protocol === "chat") return rebuildChat(body, options, out);
+  if (protocol === "anthropic") return rebuildAnthropic(body, options, out);
   return undefined;
 }
 
-function logSkippedFold(body, ctx, options, protocol, reason) {
+// runsHint lets callers reuse the run count the rebuild already computed, so a
+// non-foldable request does not need another full segmentTurns scan.
+function logSkippedFold(body, ctx, options, protocol, reason, runsHint) {
   if (!options.logCompactions) return;
   try {
-    const before = segmentTurns(protocol, historyOf(protocol, body)).runs;
+    const before = typeof runsHint === "number" ? runsHint
+      : segmentTurns(protocol, historyOf(protocol, body)).runs;
     if (before < options.maxRuns) return;
     console.log("[magpie-turn-fold] " + JSON.stringify({
       event: "skipped",
@@ -106,19 +109,26 @@ export function onProvider(body, ctx) {
       return undefined;
     }
 
-    const next = fold(body, ctx, options, protocol);
+    const metrics = {};
+    const next = fold(body, ctx, options, protocol, metrics);
     if (!next) {
-      logSkippedFold(body, ctx, options, protocol, "history-not-foldable");
+      logSkippedFold(body, ctx, options, protocol, "history-not-foldable", metrics.runs);
       return undefined;
     }
 
     if (options.logCompactions) {
       try {
-        const before = segmentTurns(protocol, historyOf(protocol, body)).runs;
-        const after = segmentTurns(protocol, historyOf(protocol, next)).runs;
+        const before = typeof metrics.runs === "number" ? metrics.runs
+          : segmentTurns(protocol, historyOf(protocol, body)).runs;
+        const after = typeof metrics.after === "number" ? metrics.after
+          : segmentTurns(protocol, historyOf(protocol, next)).runs;
         const providerId = isObject(ctx.provider) && typeof ctx.provider.id === "string"
           ? ctx.provider.id : "upstream";
-        const cut = computeCut(before, options);
+        const cut = typeof metrics.epoch === "number"
+          ? { epoch: metrics.epoch, cutTurns: metrics.cutTurns }
+          : computeCut(before, options);
+        // foldHash/foldChars let you tell a plugin-side text change from an
+        // upstream cache miss: within one epoch the hash must stay constant.
         console.log("[magpie-turn-fold] " + JSON.stringify({
           event: "fold",
           protocol,
@@ -129,6 +139,8 @@ export function onProvider(body, ctx) {
           after,
           epoch: cut ? cut.epoch : undefined,
           cut: cut ? Math.min(cut.cutTurns, before - 1) : undefined,
+          foldChars: typeof metrics.text === "string" ? metrics.text.length : undefined,
+          foldHash: typeof metrics.text === "string" ? hash32(metrics.text) : undefined,
         }));
       } catch { /* logging must never block the request */ }
     }

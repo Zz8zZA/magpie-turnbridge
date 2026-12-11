@@ -37,6 +37,25 @@ test("an unpaired tool output reports an unfoldable history and fails open", () 
   assert.doesNotMatch(logs[0], /PRIVATE_TEST_BODY|missing-call/);
 });
 
+test("fold logs carry a fingerprint that is stable within an epoch", () => {
+  const read = (runs) => {
+    const logs = captureLogs(() => {
+      assert.ok(onProvider({ input: responsesHistory(runs) }, context("responses", {
+        options: options({ foldMode: "transcript" }),
+      })));
+    });
+    assert.equal(logs.length, 1);
+    return JSON.parse(logs[0].slice("[magpie-turn-fold] ".length));
+  };
+  const first = read(85);
+  const sameEpoch = read(86);
+  const nextEpoch = read(140);
+  assert.equal(typeof first.foldHash, "string");
+  assert.ok(first.foldChars > 0);
+  assert.equal(first.foldHash, sameEpoch.foldHash);
+  assert.notEqual(first.foldHash, nextEpoch.foldHash);
+});
+
 test("skip diagnostics honor logCompactions and remain quiet below threshold", () => {
   const logs = captureLogs(() => {
     onProvider({ input: responsesHistory(100), metadata: { request_kind: "compaction" } },

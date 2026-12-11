@@ -51,6 +51,8 @@ test("settings page is reachable from a null-origin sandbox (CSP + CORS + prefli
     //    (naming the origin, not just 'self', is what reaches an opaque frame).
     const page = await request(port, { path: "/settings" });
     assert.equal(page.status, 200);
+    const token = /window\.__TURN_FOLD_TOKEN__="([a-f0-9]{48})"/.exec(page.body)?.[1];
+    assert.ok(token, "the settings page carries a control token");
     const csp = page.headers["content-security-policy"] || "";
     const connect = /connect-src([^;]*)/.exec(csp)?.[1] || "";
     assert.match(connect, new RegExp(`http://127\\.0\\.0\\.1:${port}`), "connect-src lists loopback origin");
@@ -73,16 +75,26 @@ test("settings page is reachable from a null-origin sandbox (CSP + CORS + prefli
     assert.equal(pre.headers["access-control-allow-origin"], "null");
     assert.match(pre.headers["access-control-allow-methods"] || "", /POST/);
     assert.match(pre.headers["access-control-allow-headers"] || "", /content-type/i);
+    assert.match(pre.headers["access-control-allow-headers"] || "", /x-turn-fold-token/i);
 
     // 3) The actual cross-origin read/write responses must be readable (ACAO).
     const got = await request(port, { path: "/config.json", headers: { Origin: "null" } });
     assert.equal(got.status, 200);
     assert.ok(got.headers["access-control-allow-origin"], "GET carries ACAO");
 
-    const posted = await request(port, {
+    // A write from a page that never received the token is refused.
+    const unauthenticated = await request(port, {
       method: "POST",
       path: "/config.json",
       headers: { Origin: "null", "content-type": "application/json" },
+      body: JSON.stringify({ maxRuns: 72 }),
+    });
+    assert.equal(unauthenticated.status, 403);
+
+    const posted = await request(port, {
+      method: "POST",
+      path: "/config.json",
+      headers: { Origin: "null", "content-type": "application/json", "x-turn-fold-token": token },
       body: JSON.stringify({ maxRuns: 72 }),
     });
     assert.equal(posted.status, 200);

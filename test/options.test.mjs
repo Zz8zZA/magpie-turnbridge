@@ -53,6 +53,21 @@ test("options are clamped and invalid modes fall back to digest", () => {
   assert.equal(opts.maxTranscriptChars, 2000);
 });
 
+test("transcript caps, truncation mode and cache affinity are normalized", () => {
+  const defaults = normalizeOptions({});
+  assert.equal(defaults.maxTranscriptToolOutput, 0);
+  assert.equal(defaults.maxTranscriptToolArgs, 0);
+  assert.equal(defaults.transcriptTruncate, "headTail");
+  assert.equal(defaults.cacheKeyAffinity, false);
+
+  assert.equal(normalizeOptions({ transcriptTruncate: "nope" }).transcriptTruncate, "headTail");
+  assert.equal(normalizeOptions({ transcriptTruncate: "head" }).transcriptTruncate, "head");
+  assert.equal(normalizeOptions({ transcriptTruncate: "tail" }).transcriptTruncate, "tail");
+  assert.equal(normalizeOptions({ maxTranscriptToolOutput: -5 }).maxTranscriptToolOutput, 0);
+  assert.equal(normalizeOptions({ maxTranscriptToolArgs: 99999999 }).maxTranscriptToolArgs, 2000000);
+  assert.equal(normalizeOptions({ cacheKeyAffinity: true }).cacheKeyAffinity, true);
+});
+
 test("record retention defaults to 30 days and allows turning automatic cleanup off", () => {
   assert.equal(normalizeOptions({}).recordRetentionDays, 30);
   assert.equal(normalizeOptions({ recordRetentionDays: 0 }).recordRetentionDays, 0);

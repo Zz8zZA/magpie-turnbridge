@@ -15,6 +15,13 @@ async function reservePort() {
   return port;
 }
 
+async function controlToken(port) {
+  const html = await fetch(`http://127.0.0.1:${port}/settings`).then((r) => r.text());
+  const token = /window\.__TURN_FOLD_TOKEN__="([a-f0-9]{48})"/.exec(html)?.[1];
+  assert.ok(token, "the settings page carries a control token");
+  return token;
+}
+
 test("saving writes this plugin's options into plugins.json", async () => {
   const port = await reservePort();
   const directory = await mkdtemp(path.join(os.tmpdir(), "magpie-save-test-"));
@@ -29,6 +36,7 @@ test("saving writes this plugin's options into plugins.json", async () => {
   }, null, 2));
   try {
     await host.server(null, { recordPort: port, recordLog: log, pluginsFile: plugins });
+    const token = await controlToken(port);
 
     const before = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
     assert.equal(before.config.maxRuns, 85);
@@ -36,7 +44,7 @@ test("saving writes this plugin's options into plugins.json", async () => {
 
     const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-turn-fold-token": token },
       body: JSON.stringify({ foldMode: "warn", maxRuns: 70, keepRecentRuns: 20, providers: ["example-responses"], origins: [] }),
     }).then((r) => r.json());
     assert.equal(saved.config.foldMode, "warn");
@@ -62,6 +70,37 @@ test("saving writes this plugin's options into plugins.json", async () => {
   }
 });
 
+test("the control token survives a host restart so an open page can save again", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "magpie-token-restart-"));
+  const plugins = path.join(directory, "plugins.json");
+  await writeFile(plugins, JSON.stringify({ plugins: [
+    { spec: "/example/plugins/magpie-turn-fold", options: { maxRuns: 85, foldMode: "digest", enabled: true } },
+  ] }));
+  let port = await reservePort();
+  try {
+    await host.server(null, { recordPort: port, pluginsFile: plugins });
+    const first = await controlToken(port);
+    host.close();
+
+    port = await reservePort();
+    await host.server(null, { recordPort: port, pluginsFile: plugins });
+    const second = await controlToken(port);
+    assert.equal(second, first, "the persisted token is reused after a restart");
+
+    // The token from before the restart still authorizes the new host.
+    const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-turn-fold-token": first },
+      body: JSON.stringify({ maxRuns: 76 }),
+    });
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).persisted, true);
+  } finally {
+    host.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("first save recognizes the TurnBridge GitHub spec without existing options", async () => {
   const port = await reservePort();
   const directory = await mkdtemp(path.join(os.tmpdir(), "magpie-turnbridge-save-"));
@@ -73,9 +112,10 @@ test("first save recognizes the TurnBridge GitHub spec without existing options"
   ] }));
   try {
     await host.server(null, { recordPort: port, pluginsFile: plugins });
+    const token = await controlToken(port);
     const response = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-turn-fold-token": token },
       body: JSON.stringify({ foldMode: "warn", maxRuns: 75 }),
     });
     assert.equal(response.status, 200);

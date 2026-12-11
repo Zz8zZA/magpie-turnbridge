@@ -70,7 +70,7 @@
     <p>上游按“连续 assistant 段（run）”计数。100 轮上限建议触发值 85。</p>
     <div class="grid">
       <div class="field"><label for="max-runs">触发 run 数</label><input type="number" id="max-runs" min="12" max="999" step="1"></div>
-      <div class="field"><label for="keep-recent">折叠后保留最近 run 数</label><input type="number" id="keep-recent" min="4" max="94" step="1"></div>
+      <div class="field"><label for="keep-recent">折叠后保留最近 run 数</label><input type="number" id="keep-recent" min="4" max="94" step="1"><span class="hint">同时决定折叠步长 stride = max(5, 触发 run 数 − 保留 run 数)</span></div>
       <div class="field" id="keep-handoff-wrap" hidden><label for="handoff-keep">handoff 保留 run 数</label><input type="number" id="handoff-keep" min="4" max="94" step="1"></div>
       <div class="field"><label for="record-port">记录服务端口（127.0.0.1）</label><input type="number" id="record-port" min="1024" max="65535" step="1"><span class="hint">改动后需重载插件才换端口</span></div>
     </div>
@@ -90,10 +90,14 @@
   <section class="card">
     <h2>高级</h2>
     <div class="grid">
-      <div class="field"><label for="max-digest-chars">digest 最大字符数</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"></div>
-      <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不限）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"></div>
+      <div class="field"><label for="max-digest-chars">digest 最大字符数（实际封顶 18000）</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"><span class="hint">超限时按栏目优先级裁剪，始终保留摘要头与「续跑要求」</span></div>
+      <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不截断）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"><span class="hint">非零后截断点随 epoch 移动，跨 epoch 可能多一次缓存重建</span></div>
+      <div class="field"><label for="max-transcript-tool-output">transcript 单条工具输出上限（0 = 原样）</label><input type="number" id="max-transcript-tool-output" min="0" max="2000000" step="100"><span class="hint">只截断每条输出，不改变行序；压长 prompt 通常最划算</span></div>
+      <div class="field"><label for="max-transcript-tool-args">transcript 单条工具参数上限（0 = 原样）</label><input type="number" id="max-transcript-tool-args" min="0" max="2000000" step="100"><span class="hint">只截断每条参数，不改变行序</span></div>
     </div>
-    <div class="field"><label for="record-retention-days">处理记录保留天数（0 = 永久保留）</label><input type="number" id="record-retention-days" min="0" max="3650" step="1"><span class="hint">超过该天数的折叠记录会自动删除，以节省日志占用；只删插件写入的 [magpie-turn-fold] 标记行，Magpie 其他日志不动。也可在记录页手动删除。</span></div>
+    <div class="field"><label for="transcript-truncate">transcript 总长截断方式</label><select id="transcript-truncate"><option value="headTail">头 + 尾（推荐，保留最近折叠轮次）</option><option value="tail">只保最近</option><option value="head">只保开头（旧行为，会丢最近折叠轮次）</option></select><span class="hint">截断会改变折叠文本的前缀，可能带来一次缓存重建；只在设置了总字符上限时生效。</span></div>
+    <div class="field"><label for="record-retention-days">处理记录保留天数（0 = 永久保留）</label><input type="number" id="record-retention-days" min="0" max="3650" step="1"><span class="hint">超过该天数的折叠记录会自动删除，以节省日志占用；只删插件写入的 [magpie-turn-fold] 标记行，Magpie 其他日志不动。自动清理的时间、条数或失败原因显示在记录页。也可在记录页手动删除。</span></div>
+    <label class="check"><input type="checkbox" id="cache-key-affinity"><span>请求未带 <code>prompt_cache_key</code> 时生成稳定键（提升上游缓存亲和，需上游支持该字段）</span></label>
     <label class="check"><input type="checkbox" id="rotate-cache-key"><span>handoff 时轮换 <code>prompt_cache_key</code></span></label>
     <label class="check"><input type="checkbox" id="log-compactions"><span>在 Magpie 日志里记录每次折叠（只记 provider / 模式 / run 数，不记正文）</span></label>
   </section>
@@ -179,6 +183,10 @@
     $("origins-input").value = Array.isArray(c.origins) ? c.origins.join("\n") : "";
     $("max-digest-chars").value = c.maxDigestChars != null ? c.maxDigestChars : 18000;
     $("max-transcript-chars").value = c.maxTranscriptChars != null ? c.maxTranscriptChars : 0;
+    $("max-transcript-tool-output").value = c.maxTranscriptToolOutput != null ? c.maxTranscriptToolOutput : 0;
+    $("max-transcript-tool-args").value = c.maxTranscriptToolArgs != null ? c.maxTranscriptToolArgs : 0;
+    $("transcript-truncate").value = c.transcriptTruncate || "headTail";
+    $("cache-key-affinity").checked = c.cacheKeyAffinity === true;
     $("record-retention-days").value = c.recordRetentionDays != null ? c.recordRetentionDays : 30;
     $("enabled-toggle").checked = c.enabled !== false;
     $("rotate-cache-key").checked = c.rotateCacheKeyOnHandoff !== false;
@@ -202,6 +210,10 @@
       rotateCacheKeyOnHandoff: $("rotate-cache-key").checked,
       maxDigestChars: clampInt($("max-digest-chars").value, 18000, 2000, 60000),
       maxTranscriptChars: Number($("max-transcript-chars").value) === 0 ? 0 : clampInt($("max-transcript-chars").value, 0, 2000, 2000000),
+      maxTranscriptToolOutput: clampInt($("max-transcript-tool-output").value, 0, 0, 2000000),
+      maxTranscriptToolArgs: clampInt($("max-transcript-tool-args").value, 0, 0, 2000000),
+      transcriptTruncate: $("transcript-truncate").value || "headTail",
+      cacheKeyAffinity: $("cache-key-affinity").checked,
       logCompactions: $("log-compactions").checked,
       recordRetentionDays: clampInt($("record-retention-days").value, 30, 0, 3650),
     };
@@ -240,7 +252,8 @@
     return null;
   }
   async function postConfig(payload) {
-    var r = await fetch("config.json", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    var token = window.__TURN_FOLD_TOKEN__ || "";
+    var r = await fetch("config.json", { method: "POST", headers: { "content-type": "application/json", "x-turn-fold-token": token }, body: JSON.stringify(payload) });
     var j = await r.json();
     if (r.ok && !(j && j.error)) return { ok: true, config: j.config || payload };
     return { ok: false, error: (j && j.error) || ("HTTP " + r.status) };

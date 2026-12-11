@@ -1,6 +1,6 @@
 {
   "name": "magpie-turn-fold",
-  "version": "0.1.18",
+  "version": "0.1.20",
   "description": "Client-agnostic Magpie middleware for run-limited conversations: digest, text transcript, handoff, or manual-compaction warning.",
   "type": "module",
   "main": "./turn-fold.host.mjs",
@@ -88,6 +88,10 @@
       "rotateCacheKeyOnHandoff": true,
       "maxDigestChars": 18000,
       "maxTranscriptChars": 0,
+      "maxTranscriptToolOutput": 0,
+      "maxTranscriptToolArgs": 0,
+      "transcriptTruncate": "headTail",
+      "cacheKeyAffinity": false,
       "logCompactions": true,
       "recordRetentionDays": 30
     }
