@@ -13,6 +13,7 @@ function element(tag = "div") {
     tag, children: [], dataset: {}, listeners: {}, value: "", checked: false, disabled: false, hidden: false,
     classList: { toggle() {} },
     appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+    setAttribute(name, value) { this[name] = String(value); },
     addEventListener(event, listener) { this.listeners[event] = listener; },
     async emit(event, value) {
       if (value !== undefined) {
@@ -103,6 +104,22 @@ test("four fixed mode cards edit and round-trip independent scopes and threshold
   assert.equal(payload.rules, undefined);
   assert.equal(payload.providers, undefined);
   assert.equal(h.posts[0].headers["x-turn-fold-token"], "ui-token");
+});
+
+test("mode switches replace checkboxes and collapse disabled strategy settings", async () => {
+  const h = await harness({ modeConfigs });
+  for (const id of ["digest", "transcript", "handoff", "warn"]) {
+    assert.equal(h.nodes[`enabled-${id}`].type, "checkbox", "switch remains keyboard-accessible checkbox input");
+    assert.equal(h.nodes[`mode-body-${id}`].hidden, !modeConfigs[id].enabled);
+    assert.match(h.nodes[`mode-status-${id}`].textContent, modeConfigs[id].enabled ? /已启用/ : /已关闭/);
+  }
+  await h.nodes["enabled-transcript"].emit("change", true);
+  assert.equal(h.nodes["mode-body-transcript"].hidden, false, "turning a strategy on expands its settings");
+  assert.match(h.nodes["mode-status-transcript"].textContent, /已启用/);
+  await h.nodes["enabled-transcript"].emit("change", false);
+  assert.equal(h.nodes["mode-body-transcript"].hidden, true, "turning it off collapses settings without discarding its draft");
+  assert.match(html, /class="switch-control global-switch"/);
+  assert.match(html, /\.switch-track/);
 });
 
 test("provider and model entry works without provider endpoint and matchAll suppresses suggestions", async () => {
