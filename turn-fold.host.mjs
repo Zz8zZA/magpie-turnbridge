@@ -18,6 +18,7 @@ import { AUTO_PRUNE_INTERVAL_MS, pruneLogFile, retentionCutoff } from "./src/rec
 import { renderRecordsPage } from "./src/records-page.mjs";
 import { normalizeOptions, DEFAULTS } from "./src/options.mjs";
 import { clampInt } from "./src/shared.mjs";
+import { configuredModels } from "./src/provider-catalog.mjs";
 
 const DEFAULT_PORT = 3479;
 const PLUGIN_NAME = "magpie-turn-fold";
@@ -176,7 +177,9 @@ async function providersList() {
     const raw = JSON.parse(await readFile(file, "utf8"));
     const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.providers) ? raw.providers : []);
     return arr
-      .map((entry) => ({ id: entry.id, name: entry.name || entry.id, origin: originOf(entry) }))
+      .filter((entry) => entry && typeof entry === "object")
+      .map((entry) => ({ id: entry.id, name: typeof entry.name === "string" ? entry.name : entry.id,
+        origin: originOf(entry), models: configuredModels(entry) }))
       .filter((entry) => typeof entry.id === "string" && entry.id)
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
   } catch {
