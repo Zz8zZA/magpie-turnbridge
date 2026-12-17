@@ -1,6 +1,7 @@
 {
   "enabled": true,
   "foldMode": "warn",
+  "rules": null,
   "maxRuns": 85,
   "keepRecentRuns": 30,
   "handoffKeepRuns": 12,

@@ -43,6 +43,11 @@
   button:disabled { opacity: .5; cursor: default; }
   .toast { font-size: 12px; color: var(--accent); }
   .err { color: #d9534f; }
+  .rule { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0; }
+  .rule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .rule-head strong { flex: 1; }
+  .rule-head button { padding: 4px 10px; }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -55,19 +60,31 @@
 
   <section class="card">
     <h2>折叠策略</h2>
-    <p>这些模式都只改请求，不改客户端会话日志，也不改工具定义。</p>
-    <label class="check"><input type="checkbox" id="enabled-toggle"><span>启用「百轮折叠」</span></label>
+    <p>这些模式都只改请求，不改客户端会话日志，也不改工具定义或模型路由。</p>
+    <label class="check"><input type="checkbox" id="enabled-toggle"><span>启用「百轮折叠」（同时控制旧版与多规则）</span></label>
+    <div class="field"><label for="rules-mode">配置方式</label><select id="rules-mode"><option value="legacy">旧版 · 单一策略与范围</option><option value="rules">多规则 · 渠道 + 模型</option></select><span class="hint">首次切换到多规则，会把当前旧版策略与范围迁移为第一条规则（全部模型）。旧版字段仍保留；切回旧版后才生效。</span></div>
+    <p id="legacy-mode-hint" class="hint">当前使用旧版单一策略，下方「旧版生效范围」决定渠道，不限制模型。</p>
     <div class="modes" id="modes">
       <label class="mode" data-mode="digest"><input type="radio" name="mode" value="digest"><span><strong>digest · 结构化摘要</strong><small>抽取用户指令、计划、改动文件、工具日志和子代理结论；省 token，有损。默认。</small></span></label>
-      <label class="mode" data-mode="transcript"><input type="radio" name="mode" value="transcript"><span><strong>transcript · 无损转写</strong><small>把旧历史按顺序转成纯文本，正文、工具参数和输出原样保留；不省 token，缓存更友好。</small></span></label>
+      <label class="mode" data-mode="transcript"><input type="radio" name="mode" value="transcript"><span><strong>transcript · 文本转写</strong><small>把旧历史按顺序转成纯文本；受下方总长、工具参数与输出上限约束，可能截断，并非原始结构保留。通常不省 token，缓存更友好。</small></span></label>
       <label class="mode" data-mode="handoff"><input type="radio" name="mode" value="handoff"><span><strong>handoff · 轻量交接</strong><small>只带最近 N 轮和一份交接单，可选轮换缓存键；上下文最干净，丢得最多。</small></span></label>
       <label class="mode" data-mode="warn"><input type="radio" name="mode" value="warn"><span><strong>warn · 到阈值报错</strong><small>不折叠；请求达到阈值时直接返回“需要压缩上下文”的错误，由你或 Agent 手动压缩（如 /compact）后再继续。</small></span></label>
     </div>
   </section>
 
+  <section class="card" id="rules-panel" hidden>
+    <h2>多规则 · 渠道 + 模型</h2>
+    <p>从上到下，第一条启用且匹配的规则生效；禁用的规则忽略。无匹配时原样直通，不回退到旧版策略；空规则列表也全部直通。</p>
+    <p>每条规则只覆盖模式与范围。渠道条件（全部渠道 OR provider ID OR origin 域名）AND 模型条件；可指定一个或多个模型，逗号或换行分隔。模型留空或包含 <code>*</code> 表示全部模型；其余必须是区分大小写的上游裸模型 ID，不填 <code>provider/model</code>，不支持模型 glob 通配，也不改变路由。</p>
+    <p>provider 与模型建议仅来自本地已配置列表，不联网查询；没有建议也可手动输入。Origin 支持 <code>relay.example.com</code>、<code>https://api.example.com</code>、<code>*.example.com</code>，不做子串匹配。</p>
+    <div id="rules-list"></div>
+    <p id="rules-empty" class="hint" hidden>当前没有规则：所有请求原样直通（不会使用旧版范围）。</p>
+    <button id="add-rule" type="button">添加规则</button>
+  </section>
+
   <section class="card">
-    <h2>触发阈值</h2>
-    <p>上游按“连续 assistant 段（run）”计数。100 轮上限建议触发值 85。</p>
+    <h2>全局共享 · 触发阈值</h2>
+    <p>所有规则共用这些阈值，不可逐条设置。上游按“连续 assistant 段（run）”计数。100 轮上限建议触发值 85。</p>
     <div class="grid">
       <div class="field"><label for="max-runs">触发 run 数</label><input type="number" id="max-runs" min="12" max="999" step="1"></div>
       <div class="field"><label for="keep-recent">折叠后保留最近 run 数</label><input type="number" id="keep-recent" min="4" max="94" step="1"><span class="hint">同时决定折叠步长 stride = max(5, 触发 run 数 − 保留 run 数)</span></div>
@@ -77,8 +94,8 @@
     <div class="hint" id="stride-hint"></div>
   </section>
 
-  <section class="card">
-    <h2>生效范围 <span id="scope-count" class="hint"></span></h2>
+  <section class="card" id="legacy-scope">
+    <h2>旧版生效范围 <span id="scope-count" class="hint"></span></h2>
     <p>只对命中的 provider 改写请求；其他供应商 100% 原样直通。命中规则是 OR：provider id 精确等于任一 ID，或其 origin 域名命中任一域名。</p>
     <label class="check"><input type="checkbox" id="match-all"><span>全部 provider（显式全开）</span></label>
     <div class="chips" id="provider-chips"></div>
@@ -88,7 +105,13 @@
   </section>
 
   <section class="card">
-    <h2>高级</h2>
+    <h2>warn 的渠道匹配限制</h2>
+    <p>warn 在 routing-before 阶段仅能从请求的 <code>provider/model</code> 前缀推断 provider，无法知道最终路由组或 fallback 渠道。渠道专用的 warn 规则需要直接请求 <code>provider/model</code>；origin 规则重叠且无法确定时保守直通。digest / transcript / handoff 自动模式使用实际选中的 provider 与上游 <code>body.model</code> 匹配。</p>
+  </section>
+
+  <section class="card">
+    <h2>全局共享 · 高级</h2>
+    <p>以下字符上限、缓存选项与记录设置对所有规则共享；规则不覆盖这些设置。transcript 设置非零上限会截断内容。</p>
     <div class="grid">
       <div class="field"><label for="max-digest-chars">digest 最大字符数（实际封顶 18000）</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"><span class="hint">超限时按栏目优先级裁剪，始终保留摘要头与「续跑要求」</span></div>
       <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不截断）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"><span class="hint">非零后截断点随 epoch 移动，跨 epoch 可能多一次缓存重建</span></div>
@@ -119,16 +142,26 @@
   function mode() { var r = document.querySelector('input[name="mode"]:checked'); return r ? r.value : "digest"; }
   function sync() {
     var m = mode();
+    var multi = $("rules-mode").value === "rules";
+    var activeModes = multi ? (ruleDraft || []).filter(function (r) { return r.enabled; }).map(function (r) { return r.foldMode; }) : [m];
+    var handoff = activeModes.indexOf("handoff") >= 0;
+    $("modes").hidden = multi;
+    $("legacy-mode-hint").hidden = multi;
+    $("legacy-scope").hidden = multi;
+    $("rules-panel").hidden = !multi;
     var matchAll = $("match-all").checked;
     document.querySelectorAll(".mode").forEach(function (c) { c.classList.toggle("active", c.dataset.mode === m); });
-    $("keep-handoff-wrap").hidden = m !== "handoff";
-    $("rotate-cache-key").disabled = m !== "handoff";
+    $("keep-handoff-wrap").hidden = !handoff;
+    $("rotate-cache-key").disabled = !handoff;
     $("providers-input").disabled = matchAll;
     $("origins-input").disabled = matchAll;
     var maxRuns = clampInt($("max-runs").value, 85, 12, 999);
+    $("keep-recent").max = $("handoff-keep").max = Math.max(4, maxRuns - 5);
     var keep = clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5));
     var stride = Math.max(5, maxRuns - keep);
-    $("stride-hint").textContent = m === "warn"
+    $("stride-hint").textContent = multi
+      ? "全局阈值 " + maxRuns + " run；digest / transcript 步长 " + stride + "，保留最近 " + keep + " run；handoff 使用独立的共享保留数；warn 达阈值报错，不折叠。"
+      : m === "warn"
       ? "达到 " + maxRuns + " 个 run 时返回“需要压缩上下文”的错误，不做折叠；可把阈值设得比 100 上限更早以提前手动压缩。"
       : "每 " + stride + " 轮折一次：第一次在请求已有 " + maxRuns + " 个 run 时折叠，之后每再增加 " + stride + " 个 run 折一次；折叠后约保留 " + keep + " 个最近 run。";
     var ids = parseList($("providers-input").value), origins = parseList($("origins-input").value);
@@ -136,6 +169,100 @@
     renderChips();
   }
   var knownProviders = [];
+  // null is legacy/unmigrated; [] is an intentional pass-through rule set.
+  var ruleDraft = null;
+  function copyRule(r) {
+    return { name: typeof r.name === "string" ? r.name : "", enabled: r.enabled !== false,
+      foldMode: ["digest", "transcript", "handoff", "warn"].indexOf(r.foldMode) >= 0 ? r.foldMode : "digest",
+      matchAll: r.matchAll === true, providers: Array.isArray(r.providers) ? r.providers.slice() : [],
+      origins: Array.isArray(r.origins) ? r.origins.slice() : [], models: Array.isArray(r.models) ? r.models.slice() : [] };
+  }
+  function legacyRule() {
+    return copyRule({ name: "旧版策略", enabled: true, foldMode: mode(), matchAll: $("match-all").checked,
+      providers: parseList($("providers-input").value), origins: parseList($("origins-input").value), models: [] });
+  }
+  function makeNode(tag, text, parent) {
+    var node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function renderRules() {
+    var list = $("rules-list"); list.textContent = "";
+    $("rules-empty").hidden = !!(ruleDraft && ruleDraft.length);
+    (ruleDraft || []).forEach(function (rule, index) {
+      var card = makeNode("div", null, list); card.className = "rule";
+      var head = makeNode("div", null, card); head.className = "rule-head";
+      makeNode("strong", "规则 " + (index + 1) + " · 优先级 " + (index + 1), head);
+      function action(text, key, disabled, fn) {
+        var b = makeNode("button", text, head); b.type = "button"; b.dataset.action = key; b.disabled = disabled;
+        b.addEventListener("click", fn);
+      }
+      action("上移", "up", index === 0, function () { var r = ruleDraft.splice(index, 1)[0]; ruleDraft.splice(index - 1, 0, r); renderRules(); sync(); });
+      action("下移", "down", index === ruleDraft.length - 1, function () { var r = ruleDraft.splice(index, 1)[0]; ruleDraft.splice(index + 1, 0, r); renderRules(); sync(); });
+      action("删除", "delete", false, function () { ruleDraft.splice(index, 1); renderRules(); sync(); });
+      function field(key, label, tag, type) {
+        var wrap = makeNode("div", null, card); wrap.className = "field";
+        var id = "rule-" + index + "-" + key;
+        var caption = makeNode("label", label, wrap); caption.htmlFor = id;
+        var input = makeNode(tag || "input", null, wrap); input.id = id; input.dataset.field = key;
+        if (type) input.type = type;
+        input.spellcheck = false;
+        return input;
+      }
+      var enabled = field("enabled", "启用此规则", "input", "checkbox"); enabled.checked = rule.enabled;
+      enabled.addEventListener("change", function () { rule.enabled = enabled.checked; sync(); });
+      var name = field("name", "规则名称", "input", "text"); name.value = rule.name;
+      name.addEventListener("input", function () { rule.name = name.value; });
+      var modeSelect = field("foldMode", "折叠模式", "select");
+      [["digest", "结构化摘要"], ["transcript", "文本转写（可能截断）"], ["handoff", "轻量交接"], ["warn", "到阈值报错"]].forEach(function (entry) {
+        var option = makeNode("option", entry[0] + " · " + entry[1], modeSelect); option.value = entry[0];
+      });
+      modeSelect.value = rule.foldMode;
+      modeSelect.addEventListener("change", function () { rule.foldMode = modeSelect.value; sync(); });
+      var all = field("matchAll", "全部渠道（仍需满足模型条件）", "input", "checkbox"); all.checked = rule.matchAll;
+      var chips = makeNode("div", null, card); chips.className = "chips"; chips.dataset.field = "provider-chips";
+      var providers = field("providers", "Provider ID（逗号或换行分隔，可手动输入）", "textarea"); providers.rows = 2; providers.value = rule.providers.join(", ");
+      var origins = field("origins", "Origin / 域名（逗号或换行分隔）", "textarea"); origins.rows = 2; origins.value = rule.origins.join("\n");
+      var modelChips = makeNode("div", null, card); modelChips.className = "chips"; modelChips.dataset.field = "model-chips";
+      var models = field("models", "上游模型 ID（裸 ID，可手动输入多个；留空或 * = 全部模型）", "textarea"); models.rows = 2; models.value = rule.models.join("\n");
+      makeNode("p", "渠道与模型必须同时匹配；模型名区分大小写，不支持 glob，不填 provider/model。规则只改模式与范围，阈值和上限全局共享。", card);
+      function suggestions() {
+        providers.disabled = origins.disabled = rule.matchAll;
+        chips.textContent = ""; modelChips.textContent = "";
+        var selected = rule.providers.map(function (id) { return id.toLowerCase(); });
+        var modelSuggestions = [];
+        knownProviders.forEach(function (p) {
+          var on = selected.indexOf(String(p.id).toLowerCase()) >= 0;
+          var b = makeNode("button", p.name && p.name !== p.id ? p.name + " (" + p.id + ")" : p.id, chips);
+          b.type = "button"; b.className = "chip" + (rule.matchAll || on ? " selected" : ""); b.disabled = rule.matchAll;
+          b.title = String(p.id) + (p.origin ? " · " + p.origin : "");
+          b.addEventListener("click", function () {
+            if (on) rule.providers = rule.providers.filter(function (id) { return id.toLowerCase() !== String(p.id).toLowerCase(); });
+            else rule.providers.push(p.id);
+            providers.value = rule.providers.join(", "); suggestions();
+          });
+          // Suggestions are advisory, including models from other channels so origin-only/manual scopes stay usable.
+          (Array.isArray(p.models) ? p.models : []).forEach(function (id) {
+            if (typeof id === "string" && modelSuggestions.indexOf(id) < 0) modelSuggestions.push(id);
+          });
+        });
+        modelSuggestions.forEach(function (id) {
+          var on = rule.models.indexOf(id) >= 0;
+          var b = makeNode("button", id, modelChips); b.type = "button"; b.className = "chip" + (on ? " selected" : "");
+          b.addEventListener("click", function () {
+            if (on) rule.models = rule.models.filter(function (m) { return m !== id; }); else rule.models.push(id);
+            models.value = rule.models.join("\n"); suggestions();
+          });
+        });
+      }
+      all.addEventListener("change", function () { rule.matchAll = all.checked; suggestions(); });
+      providers.addEventListener("input", function () { rule.providers = parseList(providers.value); suggestions(); });
+      origins.addEventListener("input", function () { rule.origins = parseList(origins.value); });
+      models.addEventListener("input", function () { rule.models = parseList(models.value); suggestions(); });
+      suggestions();
+    });
+  }
   function renderChips() {
     var box = $("provider-chips"); if (!box) return;
     box.textContent = "";
@@ -169,10 +296,14 @@
       if (j && Array.isArray(j.providers)) knownProviders = j.providers;
     } catch (e) { knownProviders = []; }
     renderChips();
+    renderRules();
   }
   function fill(cfg) {
     loaded = cfg || {};
     var c = loaded;
+    ruleDraft = Array.isArray(c.rules) ? c.rules.map(copyRule) : null;
+    $("rules-mode").value = ruleDraft === null ? "legacy" : "rules";
+    renderRules();
     document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.checked = r.value === (c.foldMode || "digest"); });
     $("max-runs").value = c.maxRuns != null ? c.maxRuns : 85;
     $("keep-recent").value = c.keepRecentRuns != null ? c.keepRecentRuns : 30;
@@ -198,6 +329,7 @@
     return {
       enabled: $("enabled-toggle").checked,
       foldMode: mode(),
+      rules: $("rules-mode").value === "rules" ? (ruleDraft || []).map(copyRule) : null,
       maxRuns: maxRuns,
       keepRecentRuns: clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5)),
       handoffKeepRuns: clampInt($("handoff-keep").value, 12, 4, Math.max(4, maxRuns - 5)),
@@ -239,6 +371,22 @@
   // Saving writes Magpie's plugin options, which makes Magpie restart the plugin
   // host (this page's server) briefly. The POST may therefore drop; poll until the
   // host is back and confirm the saved values landed.
+  function sameValue(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every(function (v, i) { return sameValue(v, b[i]); });
+    }
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    var keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(function (key) { return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]); });
+  }
+  function submittedApplied(config, payload) {
+    return Object.keys(payload).every(function (key) {
+      // An older host may omit rules when the legacy contract is selected.
+      if (key === "rules" && payload[key] === null && config[key] == null) return true;
+      return sameValue(config[key], payload[key]);
+    });
+  }
   async function confirmApplied(payload) {
     for (var i = 0; i < 20; i++) {
       await sleep(600);
@@ -246,7 +394,7 @@
         var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" });
         var j = await r.json();
         var c = j && j.config;
-        if (c && c.maxRuns === payload.maxRuns && c.foldMode === payload.foldMode && c.enabled === payload.enabled) return c;
+        if (c && submittedApplied(c, payload)) return c;
       } catch (e) { /* host still restarting */ }
     }
     return null;
@@ -274,6 +422,15 @@
     if (res && !res.ok) err = res.error;
     toast("保存失败：" + (err || "未能确认，请稍后刷新"), true);
     btn.disabled = false;
+  });
+  $("rules-mode").addEventListener("change", function () {
+    if ($("rules-mode").value === "rules" && ruleDraft === null) ruleDraft = [legacyRule()];
+    renderRules(); sync();
+  });
+  $("add-rule").addEventListener("click", function () {
+    if (!ruleDraft) ruleDraft = [];
+    ruleDraft.push(copyRule({ name: "规则 " + (ruleDraft.length + 1), enabled: true, foldMode: "digest" }));
+    renderRules(); sync();
   });
   $("reload-btn").addEventListener("click", load);
   document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.addEventListener("change", sync); });

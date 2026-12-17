@@ -4,6 +4,7 @@ import { clampInt, isObject } from "./shared.mjs";
 export const DEFAULTS = {
   enabled: true,
   foldMode: "digest",
+  rules: null,
   maxRuns: 85,
   keepRecentRuns: 30,
   handoffKeepRuns: 12,
@@ -45,6 +46,27 @@ function stringList(value, fallback) {
   return list;
 }
 
+function modelList(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
+}
+
+function normalizeRules(value) {
+  if (value == null) return null;
+  // A malformed explicit rules value must not reactivate the legacy scope.
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((rule) => ({
+    name: typeof rule.name === "string" ? rule.name.trim() : "",
+    enabled: rule.enabled !== false && FOLD_MODES.has(rule.foldMode)
+      && (rule.models === undefined || Array.isArray(rule.models)),
+    foldMode: FOLD_MODES.has(rule.foldMode) ? rule.foldMode : DEFAULTS.foldMode,
+    matchAll: rule.matchAll === true,
+    providers: stringList(rule.providers, []),
+    origins: stringList(rule.origins, []),
+    models: modelList(rule.models),
+  }));
+}
+
 export function normalizeOptions(raw) {
   const src = isObject(raw) ? raw : {};
   const foldMode = FOLD_MODES.has(src.foldMode) ? src.foldMode : DEFAULTS.foldMode;
@@ -57,6 +79,7 @@ export function normalizeOptions(raw) {
   return {
     enabled: src.enabled !== false,
     foldMode,
+    rules: normalizeRules(src.rules),
     maxRuns,
     keepRecentRuns,
     handoffKeepRuns,

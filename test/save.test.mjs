@@ -64,6 +64,26 @@ test("saving writes this plugin's options into plugins.json", async () => {
     const reread = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
     assert.equal(reread.config.maxRuns, 70);
     assert.equal(reread.config.foldMode, "warn");
+
+    // Rule-only edits must persist, retain order and preserve null versus [].
+    const rules = [
+      { name: "转写", enabled: true, foldMode: "transcript", matchAll: false,
+        providers: ["example-relay"], origins: [], models: ["gpt-a"] },
+      { name: "提醒", enabled: false, foldMode: "warn", matchAll: true,
+        providers: [], origins: [], models: [] },
+    ];
+    for (const value of [rules, [], null]) {
+      const response = await fetch(`http://127.0.0.1:${port}/config.json`, {
+        method: "POST", headers: { "content-type": "application/json", "x-turn-fold-token": token },
+        body: JSON.stringify({ ...reread.config, rules: value }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).config.rules, value);
+      const disk = JSON.parse(await readFile(plugins, "utf8"));
+      assert.deepEqual(disk.plugins.find((p) => /magpie-turn-fold/.test(p.spec)).options.rules, value);
+      const loaded = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
+      assert.deepEqual(loaded.config.rules, value);
+    }
   } finally {
     host.close();
     await rm(directory, { recursive: true, force: true });

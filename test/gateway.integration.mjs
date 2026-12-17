@@ -312,7 +312,11 @@ test("installed Magpie folds every supported protocol before the 100-run fixture
   if (bun) env.MAGPIE_BUN = bun;
   const cli = (...args) => run(binary, args, env, portable);
 
-  await cli("plugin", "add", pluginDir);
+  const pluginInstallOutput = await cli("plugin", "add", pluginDir);
+  const pluginListingAfterInstall = await cli("plugin", "list", "--json");
+  const installedPluginState = JSON.parse(pluginListingAfterInstall);
+  assert.ok((installedPluginState.plugins || []).some((entry) => path.resolve(entry.spec) === pluginDir),
+    "local plugin install was not registered:\\n" + pluginInstallOutput + "\\n" + pluginListingAfterInstall);
   await cli("provider", "add", "example-responses", "id=example-responses", "responses=" + upstreamOrigin + "/v1",
     "key=fixture-local-only", "models=" + model, "list=off", "errors=pass", "patience=off",
     "socket=off", "codex=as-sent");
@@ -343,7 +347,7 @@ test("installed Magpie folds every supported protocol before the 100-run fixture
   await writeFile(recordLog, [
     '2026/12/08 10:00:01 plugin: [magpie-turn-fold] {"event":"fold","protocol":"responses","provider":"example-responses","mode":"digest","before":100,"after":45,"epoch":1,"cut":55}',
   ].join("\n"));
-  await cli("plugin", "options", "magpie-turn-fold", JSON.stringify({
+  await cli("plugin", "options", pluginDir, JSON.stringify({
     recordPort,
     recordLog,
     providers: ["example-responses", "example-relay", "example-anthropic", "example-multi"],
@@ -529,8 +533,9 @@ test("installed Magpie folds every supported protocol before the 100-run fixture
 
   await t.test("the middleware loaded in the real engine without errors", async () => {
     const listing = await cli("plugin", "list", "--json");
-    assert.match(listing, /magpie-turn-fold/);
-    assert.match(listing, /"hooks"\s*:\s*\[\s*"onProvider"\s*\]/);
+    const state = JSON.parse(listing);
+    assert.ok(Object.keys(state.middleware || {}).some((spec) => path.resolve(spec) === pluginDir));
+    assert.match(listing, /"hooks"\s*:\s*\[\s*"onRequest"\s*,\s*"onProvider"\s*\]/);
     assert.doesNotMatch(listing, /"failures"\s*:\s*[1-9]/);
   });
 
