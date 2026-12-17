@@ -1,7 +1,10 @@
 import { normalizeOptions } from "../src/options.mjs";
 
 export function options(overrides) {
-  return normalizeOptions(Object.assign({}, overrides || {}));
+  const raw = Object.assign({}, overrides || {});
+  const normalized = normalizeOptions(raw);
+  const mode = raw.foldMode || Object.keys(normalized.modeConfigs).find((key) => normalized.modeConfigs[key].enabled) || "digest";
+  return Object.assign({}, normalized, normalized.modeConfigs[mode], { foldMode: mode });
 }
 
 export function context(protocol, overrides) {

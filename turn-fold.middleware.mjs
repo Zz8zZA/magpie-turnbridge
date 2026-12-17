@@ -15,7 +15,7 @@ function historyOf(protocol, body) {
 }
 
 function ruleLog(options) {
-  return { rule: options.matchedRule, ruleName: options.matchedRuleName || undefined };
+  return { modeSection: options.foldMode };
 }
 
 function warnMessage(runs, maxRuns) {
@@ -50,15 +50,16 @@ function logSkippedFold(body, ctx, options, protocol, reason, runsHint) {
 export function onRequest(body, ctx) {
   try {
     if (!isObject(body) || !isObject(ctx)) return undefined;
-    const options = optionsForRequest(body, ctx, normalizeOptions(ctx.options));
-    if (!options || options.foldMode !== "warn") return undefined;
+    const base = normalizeOptions(ctx.options);
+    if (!base.enabled) return undefined;
     const protocol = detectProtocol(body, ctx);
     if (!supportsFold(protocol)) return undefined;
-    if (isCompactionRequest(protocol, body, ctx, options)) return undefined;
+    if (isCompactionRequest(protocol, body, ctx, base)) return undefined;
     const history = historyOf(protocol, body);
     if (!Array.isArray(history)) return undefined;
     const runs = countRuns(protocol, history);
-    if (runs < options.maxRuns) return undefined;
+    const options = optionsForRequest(body, ctx, base, runs);
+    if (!options || options.foldMode !== "warn") return undefined;
     logSkippedFold(body, ctx, options, protocol, "warn-need-compaction", runs);
     if (typeof ctx.reject === "function") ctx.reject(409, warnMessage(runs, options.maxRuns));
   } catch { /* fail open */ }
@@ -69,10 +70,14 @@ export function onProvider(body, ctx) {
   let options;
   try {
     if (!isObject(body) || !isObject(ctx)) return undefined;
-    options = optionsForProvider(body, ctx, normalizeOptions(ctx.options));
-    if (!options || options.foldMode === "warn") return undefined;
+    const base = normalizeOptions(ctx.options);
+    if (!base.enabled) return undefined;
     const protocol = detectProtocol(body, ctx);
     if (!supportsFold(protocol)) return undefined;
+    const history = historyOf(protocol, body);
+    const runs = Array.isArray(history) ? countRuns(protocol, history) : Number.POSITIVE_INFINITY;
+    options = optionsForProvider(body, ctx, base, runs);
+    if (!options || options.foldMode === "warn") return undefined;
     if (isCompactionRequest(protocol, body, ctx, options)) {
       logSkippedFold(body, ctx, options, protocol, "compaction-request");
       return undefined;

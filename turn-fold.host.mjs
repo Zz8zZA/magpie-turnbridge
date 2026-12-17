@@ -118,7 +118,11 @@ async function persistOptions(value) {
   if (!list) throw new Error("plugins.json 结构无法识别");
   const entry = findEntry(list);
   if (!entry) throw new Error("在 plugins.json 里找不到 magpie-turn-fold 条目");
-  entry.options = { ...(entry.options && typeof entry.options === "object" ? entry.options : {}), ...value };
+  const existing = entry.options && typeof entry.options === "object" ? { ...entry.options } : {};
+  for (const key of ["foldMode", "rules", "maxRuns", "keepRecentRuns", "handoffKeepRuns", "matchAll", "providers", "origins"]) {
+    delete existing[key];
+  }
+  entry.options = { ...existing, ...value };
   const tmp = file + ".tf-" + process.pid + "-" + Date.now() + ".tmp";
   await writeFile(tmp, JSON.stringify(raw, null, 2));
   await rename(tmp, file);
@@ -211,6 +215,14 @@ function recordLogOf(options) {
 // restarts; the closure passed to the server has the startup snapshot.
 function currentOptions(options) {
   return { ...(options || {}), ...(hostOptions || {}) };
+}
+
+function replaceHostOptions(value) {
+  const next = { ...(hostOptions || {}) };
+  for (const key of ["foldMode", "rules", "maxRuns", "keepRecentRuns", "handoffKeepRuns", "matchAll", "providers", "origins"]) {
+    delete next[key];
+  }
+  hostOptions = { ...next, ...value };
 }
 
 // Auto cleanup runs at most once an hour per log file. It only ever removes
@@ -325,8 +337,9 @@ function createRecordsServer(port, options) {
     if (url.pathname === "/config.json") {
       if (req.method === "GET" || req.method === "HEAD") {
         const live = hostOptions.recordCli === false ? null : await readOptionsFromDisk();
-        const base = { ...DEFAULTS, recordPort: DEFAULT_PORT, ...hostOptions };
-        const config = live ? { ...base, ...live } : base;
+        const raw = { ...DEFAULTS, recordPort: DEFAULT_PORT, ...hostOptions, ...(live || {}) };
+        if (!(live && live.modeConfigs) && !(hostOptions && hostOptions.modeConfigs)) delete raw.modeConfigs;
+        const config = { ...normalizeOptions(raw), recordPort: clampInt(raw.recordPort, DEFAULT_PORT, 1024, 65535) };
         sendJson(res, 200, { config, retention: retentionState(config) });
         return;
       }
@@ -351,7 +364,7 @@ function createRecordsServer(port, options) {
         const recordPort = clampInt(body.recordPort, hostOptions.recordPort || DEFAULT_PORT, 1024, 65535);
         const value = { ...normalized, recordPort };
         if (hostOptions.recordCli === false) {
-          hostOptions = { ...hostOptions, ...value };
+          replaceHostOptions(value);
           sendJson(res, 200, { config: value });
           return;
         }
@@ -361,7 +374,7 @@ function createRecordsServer(port, options) {
           sendJson(res, 500, { error: "保存失败：" + (error?.message || error) });
           return;
         }
-        hostOptions = { ...hostOptions, ...value };
+        replaceHostOptions(value);
         // plugins.json is the source of truth; Magpie watches it and restarts
         // this host on its own, so reply now — before that restart — instead of
         // waiting on a command that would kill the process serving this request.

@@ -4,7 +4,7 @@ GitHub 工程名：`magpie-turnbridge`。当前插件内部 ID / 包名仍为 `m
 
 在 Magpie 网关中处理长会话的**模型轮次（run）限制**。支持自动摘要、文本转写、轻量交接，以及到阈值报错后手动压缩四种策略。
 
-**版本：0.1.21 · MIT · 无第三方运行时依赖**
+**版本：0.1.22 · MIT · 无第三方运行时依赖**
 
 > **使用前必读**：自动折叠会改变模型实际看到的历史，可能导致遗漏约束、误判进度、重复操作。`transcript` 也不是完整协议级无损。本项目目前是实验性工具，不保证绕过所有上游轮次限制或保持任务质量。
 >
@@ -65,8 +65,8 @@ magpie plugin add ./magpie-turnbridge
 ### 首次配置
 
 1. 在 Magpie 侧边栏打开「百轮折叠」。
-2. 旧配置继续使用「单一模式」；要同时配置多种模式，切到「多规则」，按渠道和模型添加规则，只选择确实需要处理的渠道。
-3. 每条规则可选择 `digest / transcript / handoff / warn`；列表从上到下只取首条启用且匹配的规则。对不希望自动改写历史的模型可选 `warn`，希望自动续跑可先试 `digest`。
+2. 四种模式分别配置：启用所需模式，选择渠道，再选该渠道下的模型；模型可留空表示全部。不同模式有独立触发阈值。
+3. 对不希望插件自动改写历史的模型可启用 `warn`；希望自动续跑可先启用 `digest`。若同一请求同时命中多个模式并达到各自阈值，按设置页顺序只使用第一个已触发的模式。
 4. 点「保存」，关闭并重新打开插件页确认设置保留。
 5. 在非关键任务中验证一次触发行为，再用于正式工作。
 
@@ -248,58 +248,37 @@ cutTurns = min(runs - 1, epoch * stride)
 
 ## 生效范围
 
-### 多规则：同时使用多个渠道、模型和模式
+### 四种模式分别配置渠道、模型与阈值
 
-设置页切到「多规则」会将当前单一模式及其渠道范围转换为第一条规则（模型留空表示全部），之后可以添加、删除、启停、命名和上下移动规则。规则只决定如何处理已经路由的请求，**不会切换渠道或模型**。
+设置页固定显示 `digest`、`transcript`、`handoff`、`warn` 四个区域，不再通过全局单模式或手动建立规则来切换。每个模式可独立启停、选渠道、选该渠道下的模型，并设自己的触发阈值。模式只决定已经路由请求的处理方式，不会切换渠道或模型。
 
-例如：渠道 A 的 `model-a` 用 transcript，渠道 A 的 `model-b` 用 warn，渠道 B 全部模型用 digest，渠道 C 全部模型用 handoff，可以同时启用。完整示例见 [多规则配置](examples/multi-rules.json)。
+- `modeConfigs.<mode>.enabled`：单个模式开关；还受顶层 `enabled` 总开关控制。
+- `providers`、`origins`、`matchAll`：渠道条件采用 OR（全部渠道、provider ID 或 origin 命中任一）；与模型条件 AND。
+- `models: []` 或 `models: ["*"]` 表示该渠道下全部模型；否则按模型 ID 精确匹配，**区分大小写，不支持 glob**。设置页只显示当前选中渠道配置中的模型候选；没有候选时可以手动输入。
+- `maxRuns`：各模式各自的触发 run 阈值。
+- `digest` / `transcript` 各有 `keepRecentRuns`；`handoff` 使用自己的 `handoffKeepRuns`；`warn` 只需 `maxRuns`。
+- 若同一请求同时命中多个启用模式并达到各自阈值，按设置页顺序 `digest → transcript → handoff → warn` 只执行第一个已触发者，避免重复改写；未触发或未命中时检查后续模式。
+- 模型候选来自本机 provider 配置，不查询上游，也不返回凭据。provider ID 不区分大小写、不会子串匹配；域名支持 `example.com`、`https://example.com`、`*.example.com`，通配子域不含裸域。
 
-- `rules` 缺省或为 `null`：使用兼容旧配置的单一模式和全局范围。
-- `rules: []`：启用多规则但无规则，所有请求原样通过，**不会回退到旧模式**。
-- `rules` 是非空数组：按列表顺序，首条启用且匹配的规则生效；每个请求最多应用一种模式。未命中原样通过。
-- 每条规则同时满足「渠道条件 AND 模型条件」。渠道条件是 `matchAll`，或 `providers` 命中，或 `origins` 命中，三者是 OR。
-- `models: []` 或包含 `"*"` 表示全部模型；否则精确匹配模型 ID，**区分大小写，不支持通配表达式**。填上游模型 ID，如 `model-a`，不要填 `provider/model-a`。上游模型 ID 自带组织前缀时，如 `org/model-a`，应保留该前缀。
-- 自动折叠读取最终 `ctx.provider` 和请求体内的上游 `model`，支持路由组/fallback 已选定的实际渠道；模型重命名后应按上游实际 ID 填写。请求体缺少模型时才回退 `ctx.model`。
-- 阈值、保留轮数、各模式字符上限、压缩豁免、日志和保留天数仍是所有规则共用的设置。`enabled` 总开关关闭后所有规则停用。
+默认只启用示例渠道 `example-relay` 的 digest；这是通用占位符，不表示供应商推荐、合作或限制承诺。请在设置页替换为自己的 Provider ID / Origin，不要为了省配置而盲目全选。
 
-`warn` 在路由前运行，只能使用请求的 `<provider>/<model>` 前缀及模型名。按渠道配置 warn 时，应直接请求该渠道和模型；域名、路由组、fallback 或模型别名不能可靠地判断最终落点。前面存在可能匹配但域名/渠道尚未知的规则时，插件会保守放行，不跳过它去套用后面的 warn。只需统一提醒时可选全部渠道、全部模型。规则重叠时建议把具体模型放在前面，全部模型规则放在后面。
+自动模式用最终 `ctx.provider` 与上游模型 ID 匹配，可用于路由组/fallback 已经选出实际渠道的请求。`warn` 在路由前执行，只能从请求模型前缀推断渠道；不能可靠获知路由组、fallback 和最终 origin。若前序自动模式可能通过未知 origin 命中，会保守放行而不错误应用 warn；渠道专用 warn 应直接请求明确的 `<provider>/<model>`。
 
-设置页的渠道与模型候选来自本机配置，只提供建议，不会请求上游模型列表。候选缺失时可手动输入 ID。单条规则选多个渠道和多个模型时，模型列表对选中的每个渠道都生效；如需一一绑定，请拆成多条规则。
-
-### 旧配置与渠道匹配语法
-
-单一模式，以及每条自动折叠规则内部的渠道条件，采用 **OR**：provider ID 精确匹配任一 ID，或 `ctx.provider.origin` 匹配任一域名规则。
-
-发布包只预置通用占位符，不包含实际供应商配置：
-
-| Provider ID | Origin |
-| --- | --- |
-| `example-relay` | `relay.example.com` |
-
-**安装后请在设置页将占位符替换为自己的 Provider ID / Origin。** 未配置实际匹配范围时，真实供应商通常不会触发处理；不要为了省略配置就盲目开启全部 provider。
-
-规则为两份独立列表，不是按表格行绑定。provider ID 比较不区分大小写、不会子串匹配；域名支持 `example.com`、`https://example.com`、`*.example.com`，通配子域不含裸域。`example.com.evil.test` 不匹配 `example.com`。
-
-设置页 chips 与 Provider ID 输入框是同一份列表；Origin 为另一份独立列表。`matchAll: true` 或 `providers: ["*"]` 才显式全开。
-
-**`warn` 只使用模型名前缀与 ID 列表，不使用 Origin。** 其他供应商、低于阈值、未支持的协议原则上直通。要完全不匹配，可设 `matchAll: false, providers: [], origins: []`。
+从旧版单一模式或 v0.1.21 的 `rules[]` 升级时，设置服务会读取并迁移为四模式配置。单模式配置迁移到对应模式；可由一个扁平区块无歧义表达的旧规则会按模式汇总；原共享阈值复制到对应模式。若同一模式的旧规则包含不同的渠道/模型绑定，扁平 `modeConfigs` 无法保留这种一一对应关系，该模式会保守停用，避免升级后扩大匹配范围；请在设置页重新配置。保存后只写新的 `modeConfigs` 结构，不再保存旧版字段。
 
 ## 配置参数
 
-完整默认值以 [package.json](package.json) 的 `magpie.options` 和 [src/options.mjs](src/options.mjs) 为准。不要把示例值误当作适合所有上游的配置。
+完整默认值以 [package.json](package.json) 的 `magpie.options` 和 [src/options.mjs](src/options.mjs) 为准。可参考 [四模式配置示例](examples/modes.json)，但不要把示例渠道值当成真实配置。
 
 | 参数 | 默认 | 含义与注意事项 |
 | --- | --- | --- |
-| `enabled` | `true` | 总开关 |
-| `foldMode` | `digest` | 旧单一模式：`digest / transcript / handoff / warn`；多规则启用时由命中规则的 foldMode 决定 |
-| `rules` | `null` | `null`/缺省兼容旧模式；数组为按序首条匹配规则；空数组全部直通，详见上节 |
-| `maxRuns` | `85` | 达到即触发；归一化范围 12–999。有 100 run 硬上限时不要设到 100 或以上 |
-| `keepRecentRuns` | `30` | digest/transcript 折叠后大致保留的最近 run 数；同时决定固定锚点步长 `stride = max(5, maxRuns - keepRecentRuns)`，不是逐请求精确值 |
-| `handoffKeepRuns` | `12` | handoff 最近保留数 |
+| `enabled` | `true` | 总开关；关闭后四种模式全部停用 |
+| `modeConfigs` | digest 启用，其余停用 | 四模式独立对象；每个对象含 `enabled`、渠道范围、模型列表和 `maxRuns`；详见上节 |
+| `modeConfigs.digest.keepRecentRuns` | `30` | digest 折叠后保留的最近 run 目标；决定固定锚点步长 `stride = max(5, maxRuns - keepRecentRuns)` |
+| `modeConfigs.transcript.keepRecentRuns` | `30` | transcript 独立保留目标与固定锚点步长 |
+| `modeConfigs.handoff.handoffKeepRuns` | `12` | handoff 独立保留目标；切点随请求移动 |
 | `recordPort` | `3479` | 仅监听 127.0.0.1，范围 1024–65535；换端口后重新打开页面 |
 | `recordRetentionDays` | `30` | 处理记录保留天数，0 = 永久保留；归一化范围 0–3650。详见下文「处理记录」 |
-| `matchAll` | `false` | 显式匹配全部 |
-| `providers` / `origins` | 见上节 | 自动折叠用 OR；warn 忽略 origins |
 | `skipCompactionRequests` | `true` | 放过识别到的压缩请求，建议保持启用 |
 | `compactionPromptPrefixes` | 4 个英文前缀 | 自定义客户端压缩识别；完整列表见清单 |
 | `rotateCacheKeyOnHandoff` | `true` | 仅 handoff，Responses / Chat 的已有非空缓存键 |
@@ -311,9 +290,7 @@ cutTurns = min(runs - 1, epoch * stride)
 | `cacheKeyAffinity` | `false` | 请求未带 `prompt_cache_key` 时用稳定前缀生成 `tf-<hash>`；仅 Responses/Chat，不覆盖已有键；需上游支持该字段 |
 | `logCompactions` | `true` | 输出处理元数据（含折叠字符数与短哈希），不主动记录正文 |
 
-每条 `rules[]` 包含：`name`（显示名，可空）、`enabled`（默认 true）、`foldMode`（必填四种模式之一）、`matchAll`（默认 false）、`providers` / `origins`（默认空）、`models`（默认空）。不合法的规则模式会停用该条规则；显式但非数组的 `rules` 视为空规则，不会退回旧模式。规则名称及命中序号会进入处理日志，请勿在名称中填写私密信息。
-
-两个 keep 数归一化到 `4 .. max(4, maxRuns - 5)`；旧单一模式的无效模式回落到 `digest`。设置输入越界会归一化，不一定原样保存。
+每个 `modeConfigs.<mode>` 都有独立的 `maxRuns`（范围 12–999）和渠道/模型范围；digest/transcript 的 `keepRecentRuns` 及 handoff 的 `handoffKeepRuns` 各自限制在 `4 .. max(4, maxRuns - 5)`。超出范围的输入会归一化，不一定原样保存。升级旧配置后首次打开设置页会由本机服务转换为新格式；下一次保存会清除旧的 `foldMode`、`rules`、全局阈值与全局范围字段。低于最小阈值的默认保留数也会按该模式的最大允许值收紧。
 
 设置了 transcript 总长上限（`maxTranscriptChars > 0`）后，截断点会随 epoch 移动，可能带来额外的缓存重建：`head` 的前缀最稳定但会丢最近折叠轮次；`headTail` 在保留最近内容与缓存之间折中。`maxTranscriptToolOutput` / `maxTranscriptToolArgs` 只影响单条内容，不改变行序，通常是更划算的体积优化。
 
@@ -388,7 +365,7 @@ magpie-turn-fold/
 │   ├── count.mjs            # run 计数、分段
 │   ├── cut.mjs              # 固定锚点 / handoff 切点
 │   ├── options.mjs          # 默认值、归一化、旧版范围匹配
-│   ├── rules.mjs            # 多规则顺序、渠道/模型匹配（含 warn 前置阶段）
+│   ├── rules.mjs            # 固定模式顺序、按模式渠道/模型匹配（含 warn 前置阶段）
 │   ├── provider-catalog.mjs # 本机模型候选安全提取
 │   ├── detect.mjs           # 协议识别
 │   ├── compaction.mjs       # 原生压缩请求识别

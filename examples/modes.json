@@ -1,0 +1,57 @@
+{
+  "enabled": true,
+  "modeConfigs": {
+    "digest": {
+      "enabled": true,
+      "matchAll": false,
+      "providers": ["example-relay-b"],
+      "origins": [],
+      "models": [],
+      "maxRuns": 85,
+      "keepRecentRuns": 30
+    },
+    "transcript": {
+      "enabled": true,
+      "matchAll": false,
+      "providers": ["example-relay-a"],
+      "origins": [],
+      "models": ["model-a"],
+      "maxRuns": 70,
+      "keepRecentRuns": 25
+    },
+    "handoff": {
+      "enabled": true,
+      "matchAll": false,
+      "providers": ["example-relay-c"],
+      "origins": [],
+      "models": [],
+      "maxRuns": 90,
+      "handoffKeepRuns": 12
+    },
+    "warn": {
+      "enabled": true,
+      "matchAll": false,
+      "providers": ["example-relay-a"],
+      "origins": [],
+      "models": ["model-b"],
+      "maxRuns": 80
+    }
+  },
+  "recordPort": 3479,
+  "skipCompactionRequests": true,
+  "compactionPromptPrefixes": [
+    "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+    "You are doing a CONTEXT CHECKPOINT COMPACTION.",
+    "Your task is to create a detailed summary of the conversation so far",
+    "Please provide a detailed summary of the conversation"
+  ],
+  "rotateCacheKeyOnHandoff": true,
+  "maxDigestChars": 18000,
+  "maxTranscriptChars": 0,
+  "maxTranscriptToolOutput": 0,
+  "maxTranscriptToolArgs": 0,
+  "transcriptTruncate": "headTail",
+  "cacheKeyAffinity": false,
+  "logCompactions": true,
+  "recordRetentionDays": 30
+}

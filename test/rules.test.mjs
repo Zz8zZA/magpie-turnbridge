@@ -6,67 +6,108 @@ import { configuredModels } from "../src/provider-catalog.mjs";
 import { onProvider, onRequest } from "../turn-fold.middleware.mjs";
 import { context, responsesHistory, chatHistory, anthropicHistory } from "./helpers.mjs";
 
-const rule = (foldMode, extra = {}) => ({ foldMode, providers: ["example-relay"], models: ["Model"], ...extra });
+const panel = (overrides = {}) => ({ enabled: true, providers: ["example-relay"], models: ["Model"], ...overrides });
 const ctx = { provider: { id: "example-relay", origin: "https://relay.example.com" }, model: "logical-alias" };
-const select = (rules, model = "Model", extra = {}) => optionsForProvider({ model }, { ...ctx, ...extra }, normalizeOptions({ rules }));
+const config = (key, value, extra = {}) => normalizeOptions({ modeConfigs: { [key]: panel(value) }, ...extra });
 
-test("rules distinguish legacy null, explicit empty and malformed configurations", () => {
-  assert.equal(normalizeOptions({}).rules, null);
-  assert.equal(normalizeOptions({ rules: null }).rules, null);
-  assert.deepEqual(normalizeOptions({ rules: [] }).rules, []);
-  assert.deepEqual(normalizeOptions({ rules: {} }).rules, []);
-  assert.equal(select([]), null);
-  assert.equal(select([rule("invalid")]), null);
-  assert.equal(select([rule("digest", { models: "Model" })]), null);
-  assert.deepEqual(normalizeOptions({ rules: [rule("digest", { models: [" Model ", "Model", "model"] })] }).rules[0].models, ["Model", "model"]);
+test("legacy single-mode and v0.1.21 rules migrate into fixed mode configs", () => {
+  const legacy = normalizeOptions({ foldMode: "transcript", enabled: true, maxRuns: 72, keepRecentRuns: 20,
+    providers: ["legacy-provider"], origins: [], matchAll: false });
+  assert.equal(legacy.modeConfigs.transcript.enabled, true);
+  assert.equal(legacy.modeConfigs.transcript.maxRuns, 72);
+  assert.equal(legacy.modeConfigs.transcript.keepRecentRuns, 20);
+  assert.deepEqual(legacy.modeConfigs.transcript.providers, ["legacy-provider"]);
+  assert.equal(legacy.modeConfigs.digest.enabled, false);
+  const previous = normalizeOptions({ maxRuns: 80, keepRecentRuns: 18, handoffKeepRuns: 10, rules: [
+    { foldMode: "digest", enabled: true, providers: ["a"], models: ["A"] },
+    { foldMode: "digest", enabled: true, providers: ["b"], models: ["B"] },
+    { foldMode: "handoff", enabled: true, matchAll: true, models: [] },
+  ] });
+  assert.deepEqual(previous.modeConfigs.digest.providers, ["a", "b"]);
+  assert.deepEqual(previous.modeConfigs.digest.models, ["A", "B"]);
+  assert.equal(previous.modeConfigs.digest.enabled, false, "flat modeConfigs cannot safely preserve separate provider/model bindings");
+  assert.equal(previous.modeConfigs.digest.maxRuns, 80);
+  assert.equal(previous.modeConfigs.handoff.enabled, true);
+  assert.equal(previous.modeConfigs.handoff.matchAll, true);
+  assert.equal(previous.modeConfigs.handoff.handoffKeepRuns, 10);
+  assert.equal(previous.modeConfigs.transcript.enabled, false);
 });
 
-test("first enabled rule matches channel AND exact case-sensitive upstream model", () => {
-  const rules = [rule("warn", { enabled: false }), rule("transcript"), rule("digest")];
-  const found = select(rules);
-  assert.equal(found.foldMode, "transcript");
-  assert.equal(found.matchedRule, 2);
-  assert.equal(select(rules, "model"), null);
-  assert.equal(select(rules, "Model", { provider: { id: "other" } }), null);
-  assert.equal(select([rule("digest", { models: [] })], "anything").foldMode, "digest");
-  assert.equal(select([rule("digest", { models: ["*"] })], "anything").foldMode, "digest");
-  assert.equal(select([rule("digest", { models: ["org/model"] })], "org/model").foldMode, "digest");
+test("mode panels match selected channel AND exact case-sensitive model", () => {
+  const opts = normalizeOptions({ modeConfigs: {
+    digest: panel({ enabled: false }),
+    transcript: panel({ providers: ["example-relay"], models: ["Model"] }),
+    handoff: panel({ providers: ["example-relay"], models: ["Model"] }),
+  } });
+  const found = optionsForProvider({ model: "Model" }, ctx, opts);
+  assert.equal(found.foldMode, "transcript", "fixed panel order prevents double transforms");
+  assert.equal(found.maxRuns, 85);
+  assert.equal(optionsForProvider({ model: "model" }, ctx, opts), null);
+  assert.equal(optionsForProvider({ model: "Model" }, { ...ctx, provider: { id: "other" } }, opts), null);
+  assert.equal(optionsForProvider({ model: "org/Model" }, ctx,
+    config("digest", { models: ["org/Model"] } )).foldMode, "digest");
+  assert.equal(optionsForProvider({ model: "example-relay/Model" }, ctx,
+    config("digest", { models: ["Model"] })).foldMode, "digest");
 });
 
-test("origin scopes and wildcard channels use actual provider metadata", () => {
-  assert.equal(select([rule("handoff", { providers: [], origins: ["*.example.com"] })]).foldMode, "handoff");
-  assert.equal(select([rule("digest", { providers: ["*"] })], "Model", { provider: null }).foldMode, "digest");
-  assert.equal(select([rule("digest", { matchAll: true })], "Model", { provider: null }).foldMode, "digest");
-  const opts = normalizeOptions({ rules: [rule("transcript")], maxRuns: 40, keepRecentRuns: 10 });
-  const found = optionsForProvider({}, { ...ctx, model: "example-relay/Model" }, opts);
-  assert.equal(found.foldMode, "transcript");
-  assert.equal(found.maxRuns, 40);
-  assert.equal(found.keepRecentRuns, 10);
-  assert.equal(optionsForProvider({ model: "other" }, ctx, opts), null);
-  assert.equal(optionsForProvider({ model: "example-relay/Model" }, ctx, opts).foldMode, "transcript",
-    "strip a known selected-provider prefix without stripping organization/model IDs");
+test("overlapping modes use the first eligible threshold, not a not-yet-triggered panel", () => {
+  const options = normalizeOptions({ modeConfigs: {
+    digest: panel({ maxRuns: 85 }),
+    transcript: panel({ maxRuns: 50 }),
+    handoff: panel({ enabled: false }),
+    warn: panel({ maxRuns: 40 }),
+  } });
+  assert.equal(optionsForProvider({ model: "Model" }, ctx, options, 60).foldMode, "transcript");
+  assert.equal(optionsForProvider({ model: "Model" }, ctx, options, 90).foldMode, "digest");
+  const request = { model: "example-relay/Model" };
+  assert.equal(optionsForRequest(request, {}, options, 60).foldMode, "transcript");
+  assert.equal(optionsForRequest(request, {}, options, 45).foldMode, "warn");
 });
 
-test("request stage respects first-match precedence and fails open for unknown origins", () => {
-  const request = (rules, model = "example-relay/Model") => optionsForRequest({ model }, {}, normalizeOptions({ rules }));
-  assert.equal(request([rule("transcript"), rule("warn")]).foldMode, "transcript");
-  assert.equal(request([rule("warn")]).foldMode, "warn");
-  assert.equal(request([rule("digest", { providers: [], origins: ["unknown.test"] }), rule("warn")]), null);
-  assert.equal(request([rule("digest", { providers: ["other"] }), rule("warn")]).foldMode, "warn");
-  assert.equal(request([rule("digest"), rule("warn", { matchAll: true })], "Model"), null);
-  assert.equal(request([rule("warn", { matchAll: true })], "Model").foldMode, "warn");
-  assert.equal(request([rule("warn")], "routing-group/Model"), null);
+test("model selection can use all models, wildcard channels and origin scopes", () => {
+  assert.equal(optionsForProvider({ model: "anything" }, { provider: { id: "p" } },
+    config("digest", { matchAll: true, models: [] })).foldMode, "digest");
+  assert.equal(optionsForProvider({ model: "anything" }, { provider: { id: "p" } },
+    config("digest", { providers: ["*"], models: ["*"] })).foldMode, "digest");
+  assert.equal(optionsForProvider({ model: "Model" }, { provider: { id: "renamed", origin: "https://api.example.com" } },
+    config("digest", { providers: [], origins: ["*.example.com"] })).foldMode, "digest");
 });
 
-test("each automatic mode works per model in all supported protocols", () => {
+test("warn routing stage respects fixed mode order and fails open when scope is unknown", () => {
+  const warn = panel({ maxRuns: 70 });
+  const body = { model: "example-relay/Model" };
+  const options = normalizeOptions({ modeConfigs: {
+    digest: panel({ enabled: false }),
+    transcript: panel({ enabled: false }),
+    handoff: panel({ enabled: false }),
+    warn,
+  } });
+  assert.equal(optionsForRequest(body, {}, options).foldMode, "warn");
+  assert.equal(optionsForRequest({ model: "Model" }, { model: "example-relay/Model" }, options).foldMode, "warn");
+  assert.equal(optionsForRequest({ model: "other/Model" }, {}, options), null);
+  assert.equal(optionsForRequest({ model: "Model" }, {}, options), null);
+  const overlap = normalizeOptions({ modeConfigs: {
+    digest: panel({ origins: ["relay.example.com"], providers: [] }), warn,
+  } });
+  assert.equal(optionsForRequest(body, {}, overlap), null, "unknown earlier channel could take precedence");
+  const directOverlap = normalizeOptions({ modeConfigs: {
+    digest: panel(), warn,
+  } });
+  assert.equal(optionsForRequest(body, {}, directOverlap).foldMode, "digest");
+});
+
+test("each mode has its own threshold and supports every relevant protocol", () => {
   for (const [protocol, historyKey, history] of [
     ["responses", "input", responsesHistory], ["chat", "messages", chatHistory], ["anthropic", "messages", anthropicHistory],
   ]) {
-    for (const foldMode of ["digest", "transcript", "handoff"]) {
-      const body = { model: "Model", [historyKey]: history(85) };
+    for (const mode of ["digest", "transcript", "handoff"]) {
+      const modeConfig = panel({ maxRuns: 40, keepRecentRuns: 15, handoffKeepRuns: 8 });
+      const body = { model: "Model", [historyKey]: history(40) };
       const original = structuredClone(body);
-      const options = { rules: [rule(foldMode)], logCompactions: false };
-      assert.ok(onProvider(body, context(protocol, { options })), protocol + ": " + foldMode);
+      const modeConfigs = { digest: panel({ enabled: false }), transcript: panel({ enabled: false }),
+        handoff: panel({ enabled: false }), warn: panel({ enabled: false }), [mode]: modeConfig };
+      const options = normalizeOptions({ modeConfigs, logCompactions: false });
+      assert.ok(onProvider(body, context(protocol, { options })), protocol + ": " + mode);
       assert.deepEqual(body, original);
       assert.equal(onProvider({ ...body, model: "unmatched" }, context(protocol, { options })), undefined);
       assert.equal(onProvider(body, context(protocol, { options: { ...options, enabled: false } })), undefined);
@@ -75,20 +116,22 @@ test("each automatic mode works per model in all supported protocols", () => {
   }
 });
 
-test("warn rejects only its matching model and does not fold or override earlier auto rules", () => {
+test("warn uses its independent trigger and auto modes take precedence", () => {
   const rejected = [];
-  const options = { rules: [rule("warn"), rule("transcript", { models: [] })], logCompactions: false };
-  const body = { model: "example-relay/Model", input: responsesHistory(85) };
+  const warn = panel({ maxRuns: 40 });
+  const options = normalizeOptions({ modeConfigs: {
+    digest: panel({ enabled: false }), transcript: panel({ enabled: false }), handoff: panel({ enabled: false }), warn,
+  }, logCompactions: false });
+  const body = { model: "example-relay/Model", input: responsesHistory(40) };
   const requestCtx = context("responses", { options, reject: (...args) => rejected.push(args) });
   onRequest(body, requestCtx);
   assert.equal(rejected.length, 1);
   assert.equal(rejected[0][0], 409);
-  onRequest({ ...body, model: "example-relay/Other" }, requestCtx);
   onRequest(body, { ...requestCtx, kind: "compact" });
-  onRequest(body, { ...requestCtx, options: { ...options, rules: [rule("digest"), rule("warn")] } });
   assert.equal(rejected.length, 1);
+  const auto = normalizeOptions({ modeConfigs: { digest: panel({ maxRuns: 50 }), warn } });
+  assert.equal(optionsForRequest(body, {}, auto).foldMode, "digest");
   assert.equal(onProvider({ ...body, model: "Model" }, requestCtx), undefined);
-  assert.ok(onProvider({ ...body, model: "Other" }, requestCtx));
 });
 
 test("configured model suggestions expose IDs only and tolerate missing metadata", () => {

@@ -350,8 +350,14 @@ test("installed Magpie folds every supported protocol before the 100-run fixture
   await cli("plugin", "options", pluginDir, JSON.stringify({
     recordPort,
     recordLog,
-    providers: ["example-responses", "example-relay", "example-anthropic", "example-multi"],
-    origins: [],
+    modeConfigs: {
+      digest: { enabled: true, matchAll: false,
+        providers: ["example-responses", "example-relay", "example-anthropic", "example-multi"],
+        origins: [], models: [], maxRuns: 85, keepRecentRuns: 30 },
+      transcript: { enabled: false, providers: [], origins: [], models: [], maxRuns: 85, keepRecentRuns: 30 },
+      handoff: { enabled: false, providers: [], origins: [], models: [], maxRuns: 85, handoffKeepRuns: 12 },
+      warn: { enabled: false, providers: [], origins: [], models: [], maxRuns: 85 },
+    },
   }));
 
   gateway = spawn(binary, ["serve", "--web=" + new URL(webOrigin).host], { env, cwd: portable, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

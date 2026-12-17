@@ -39,51 +39,56 @@ test("saving writes this plugin's options into plugins.json", async () => {
     const token = await controlToken(port);
 
     const before = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
-    assert.equal(before.config.maxRuns, 85);
-    assert.equal(before.config.foldMode, "digest");
+    assert.equal(before.config.modeConfigs.digest.maxRuns, 85);
+    assert.equal(before.config.modeConfigs.digest.enabled, true);
+    assert.equal(before.config.foldMode, undefined);
 
     const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-turn-fold-token": token },
-      body: JSON.stringify({ foldMode: "warn", maxRuns: 70, keepRecentRuns: 20, providers: ["example-responses"], origins: [] }),
+      body: JSON.stringify({ modeConfigs: {
+        digest: { enabled: false },
+        warn: { enabled: true, matchAll: false, providers: ["example-responses"], origins: [], models: ["fixture"], maxRuns: 70 },
+      } }),
     }).then((r) => r.json());
-    assert.equal(saved.config.foldMode, "warn");
-    assert.equal(saved.config.maxRuns, 70);
+    assert.equal(saved.config.modeConfigs.warn.maxRuns, 70);
+    assert.equal(saved.config.modeConfigs.warn.enabled, true);
+    assert.equal(saved.config.foldMode, undefined);
     assert.equal(saved.persisted, true);
 
     // The write must land in plugins.json and leave other plugins untouched.
     const file = JSON.parse(await readFile(plugins, "utf8"));
     const entry = file.plugins.find((p) => /magpie-turn-fold/.test(p.spec));
-    assert.equal(entry.options.maxRuns, 70);
-    assert.equal(entry.options.foldMode, "warn");
-    assert.deepEqual(entry.options.providers, ["example-responses"]);
+    assert.equal(entry.options.modeConfigs.warn.maxRuns, 70);
+    assert.equal(entry.options.modeConfigs.warn.enabled, true);
     assert.equal(entry.options.enabled, true, "unspecified options are preserved");
+    for (const key of ["foldMode", "rules", "maxRuns", "keepRecentRuns", "handoffKeepRuns", "matchAll", "providers", "origins"]) {
+      assert.equal(Object.hasOwn(entry.options, key), false, "remove obsolete top-level option " + key);
+    }
     assert.equal(file.plugins.find((p) => p.spec === "some-other-plugin").options.foo, 1);
 
     // Reading back reflects the saved values (ctx.options reads the same file).
     const reread = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
-    assert.equal(reread.config.maxRuns, 70);
-    assert.equal(reread.config.foldMode, "warn");
+    assert.equal(reread.config.modeConfigs.warn.maxRuns, 70);
+    assert.equal(reread.config.modeConfigs.warn.enabled, true);
 
-    // Rule-only edits must persist, retain order and preserve null versus [].
-    const rules = [
-      { name: "转写", enabled: true, foldMode: "transcript", matchAll: false,
-        providers: ["example-relay"], origins: [], models: ["gpt-a"] },
-      { name: "提醒", enabled: false, foldMode: "warn", matchAll: true,
-        providers: [], origins: [], models: [] },
-    ];
-    for (const value of [rules, [], null]) {
-      const response = await fetch(`http://127.0.0.1:${port}/config.json`, {
-        method: "POST", headers: { "content-type": "application/json", "x-turn-fold-token": token },
-        body: JSON.stringify({ ...reread.config, rules: value }),
-      });
-      assert.equal(response.status, 200);
-      assert.deepEqual((await response.json()).config.rules, value);
-      const disk = JSON.parse(await readFile(plugins, "utf8"));
-      assert.deepEqual(disk.plugins.find((p) => /magpie-turn-fold/.test(p.spec)).options.rules, value);
-      const loaded = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
-      assert.deepEqual(loaded.config.rules, value);
-    }
+    // Each mode's selectors and threshold settings persist independently.
+    const modeConfigs = {
+      digest: { enabled: false, matchAll: false, providers: [], origins: [], models: [], maxRuns: 85, keepRecentRuns: 30 },
+      transcript: { enabled: true, matchAll: false, providers: ["example-relay"], origins: [], models: ["gpt-a"], maxRuns: 72, keepRecentRuns: 18 },
+      handoff: { enabled: false, matchAll: true, providers: [], origins: [], models: [], maxRuns: 80, handoffKeepRuns: 10 },
+      warn: { enabled: true, matchAll: false, providers: ["example-responses"], origins: [], models: ["fixture"], maxRuns: 70 },
+    };
+    const response = await fetch(`http://127.0.0.1:${port}/config.json`, {
+      method: "POST", headers: { "content-type": "application/json", "x-turn-fold-token": token },
+      body: JSON.stringify({ ...reread.config, modeConfigs }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).config.modeConfigs, modeConfigs);
+    const disk = JSON.parse(await readFile(plugins, "utf8"));
+    assert.deepEqual(disk.plugins.find((p) => /magpie-turn-fold/.test(p.spec)).options.modeConfigs, modeConfigs);
+    const loaded = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
+    assert.deepEqual(loaded.config.modeConfigs, modeConfigs);
   } finally {
     host.close();
     await rm(directory, { recursive: true, force: true });
@@ -136,13 +141,15 @@ test("first save recognizes the TurnBridge GitHub spec without existing options"
     const response = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-turn-fold-token": token },
-      body: JSON.stringify({ foldMode: "warn", maxRuns: 75 }),
+      body: JSON.stringify({ modeConfigs: {
+        digest: { enabled: false }, warn: { enabled: true, maxRuns: 75, providers: ["p"], models: [] },
+      } }),
     });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).persisted, true);
     const file = JSON.parse(await readFile(plugins, "utf8"));
-    assert.equal(file.plugins.find((entry) => entry.spec === spec).options.maxRuns, 75);
-    assert.equal(file.plugins.find((entry) => entry.spec === spec).options.foldMode, "warn");
+    assert.equal(file.plugins.find((entry) => entry.spec === spec).options.modeConfigs.warn.maxRuns, 75);
+    assert.equal(file.plugins.find((entry) => entry.spec === spec).options.foldMode, undefined);
     assert.equal(file.plugins[0].options.maxRuns, 42, "do not write another plugin's options");
   } finally {
     host.close();

@@ -1,11 +1,18 @@
 import { providerMatches } from "./options.mjs";
 
-function modelMatches(model, rule) {
-  return !rule.models.length || rule.models.includes("*") || rule.models.includes(model);
+export const MODE_ORDER = ["digest", "transcript", "handoff", "warn"];
+
+function modelMatches(model, config) {
+  return !config.models.length || config.models.includes("*") || config.models.includes(model);
 }
 
-function effective(options, rule, index) {
-  return { ...options, foldMode: rule.foldMode, matchedRule: index + 1, matchedRuleName: rule.name };
+function effective(options, mode, config) {
+  return {
+    ...options,
+    ...config,
+    foldMode: mode,
+    modeConfigs: options.modeConfigs,
+  };
 }
 
 export function upstreamModel(body, ctx) {
@@ -13,45 +20,46 @@ export function upstreamModel(body, ctx) {
   return typeof model === "string" ? model : "";
 }
 
-// The onProvider body already contains the upstream model, which may itself
-// contain slashes (e.g. organization/model). Never split that model blindly.
-export function optionsForProvider(body, ctx, options) {
+function modelForProvider(model, providerId) {
+  return providerId && model.toLowerCase().startsWith(providerId.toLowerCase() + "/")
+    ? model.slice(providerId.length + 1) : model;
+}
+
+export function optionsForProvider(body, ctx, options, runs = Number.POSITIVE_INFINITY) {
   if (!options.enabled) return null;
-  if (options.rules === null) return providerMatches(ctx.provider, options) ? options : null;
   const model = upstreamModel(body, ctx);
   const providerId = ctx.provider && typeof ctx.provider.id === "string" ? ctx.provider.id : "";
-  const modelId = providerId && model.toLowerCase().startsWith(providerId.toLowerCase() + "/")
-    ? model.slice(providerId.length + 1) : model;
-  for (let i = 0; i < options.rules.length; i++) {
-    const rule = options.rules[i];
-    if (rule.enabled && modelMatches(modelId, rule) && providerMatches(ctx.provider, rule)) {
-      return effective(options, rule, i);
+  const modelId = modelForProvider(model, providerId);
+  for (const mode of MODE_ORDER) {
+    const config = options.modeConfigs[mode];
+    if (config.enabled && runs >= config.maxRuns && modelMatches(modelId, config)
+      && providerMatches(ctx.provider, { ...config, enabled: true })) {
+      return effective(options, mode, config);
     }
   }
   return null;
 }
 
-// onRequest cannot see the final provider/origin or upstream model rewrites.
-// Stop at the first possible match: an origin-only/unknown-provider rule must
-// not be leapfrogged by a later warn rule. Unknown scope is fail-open.
-export function optionsForRequest(body, ctx, options) {
+// At onRequest, Magpie has not selected the provider. Definite provider/model
+// matches can be decided from the requested provider/model prefix. If an
+// earlier section may match by origin or unknown alias, fail open rather than
+// letting a later warn section jump its position in MODE_ORDER.
+export function optionsForRequest(body, ctx, options, runs = Number.POSITIVE_INFINITY) {
   if (!options.enabled) return null;
   const requested = upstreamModel(body, ctx).trim();
   const slash = requested.indexOf("/");
-  const id = slash > 0 ? requested.slice(0, slash).toLowerCase() : "";
-  const model = id ? requested.slice(slash + 1) : requested;
-  if (options.rules === null) {
-    if (options.foldMode !== "warn") return null;
-    return options.matchAll || options.providers.includes("*")
-      || (id && options.providers.some((p) => p.toLowerCase() === id)) ? options : null;
+  let id = slash > 0 ? requested.slice(0, slash).toLowerCase() : "";
+  let model = id ? requested.slice(slash + 1) : requested;
+  if (!id && typeof ctx.model === "string") {
+    const contextSlash = ctx.model.indexOf("/");
+    if (contextSlash > 0) id = ctx.model.slice(0, contextSlash).toLowerCase();
   }
-  for (let i = 0; i < options.rules.length; i++) {
-    const rule = options.rules[i];
-    if (!rule.enabled || !modelMatches(model, rule)) continue;
-    const all = rule.matchAll || rule.providers.includes("*");
-    const direct = id && rule.providers.some((p) => p.toLowerCase() === id);
-    if (all || direct) return effective(options, rule, i);
-    if (rule.origins.length || (!id && rule.providers.length)) return null;
+  for (const mode of MODE_ORDER) {
+    const config = options.modeConfigs[mode];
+    if (!config.enabled || runs < config.maxRuns || !modelMatches(model, config)) continue;
+    if (config.matchAll || config.providers.includes("*")) return effective(options, mode, config);
+    if (id && config.providers.some((p) => p.toLowerCase() === id)) return effective(options, mode, config);
+    if (config.origins.length || (!id && config.providers.length)) return null;
   }
   return null;
 }

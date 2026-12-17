@@ -21,21 +21,18 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 0 0 14px; }
   .card h2 { margin: 0 0 4px; font-size: 14px; }
   .card p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
-  .modes { display: grid; gap: 8px; }
-  .mode { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
-  .mode.active { border-color: var(--accent); background: var(--soft); }
-  .mode strong { font-size: 13px; }
-  .mode small { display: block; color: var(--muted); font-size: 11.5px; }
+  .mode-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0; }
+  .mode-title { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+  .mode-title h3 { margin:0; font-size:14px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; }
   .field label { font-size: 12px; color: var(--muted); }
   input[type=number], input[type=text], textarea, select { min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; }
   textarea { resize: vertical; }
   .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; max-height: 150px; overflow: auto; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; max-height: 130px; overflow: auto; }
   .chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--text); cursor: pointer; font: inherit; font-size: 12px; }
   .chip.selected { border-color: var(--accent); background: var(--soft); color: var(--accent); }
-  .chip:disabled { opacity: .55; cursor: default; }
   .hint { color: var(--muted); font-size: 11.5px; }
   .actions { display: flex; gap: 10px; align-items: center; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
   button { min-height: 32px; padding: 5px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; cursor: pointer; }
@@ -43,275 +40,143 @@
   button:disabled { opacity: .5; cursor: default; }
   .toast { font-size: 12px; color: var(--accent); }
   .err { color: #d9534f; }
-  .rule { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0; }
-  .rule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
-  .rule-head strong { flex: 1; }
-  .rule-head button { padding: 4px 10px; }
   @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
-  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-  <div class="topbar">
-    <h1>百轮折叠 · 设置</h1>
-    <a class="nav-btn" href="records">查看日志 →</a>
-  </div>
-  <p class="sub">折叠策略与生效范围。保存后写入 Magpie 插件选项，下一个请求起生效（无需重启 Magpie）。</p>
+  <div class="topbar"><h1>百轮折叠 · 设置</h1><a class="nav-btn" href="records">查看日志 →</a></div>
+  <p class="sub">每种模式独立配置渠道、模型与触发阈值。保存后写入 Magpie 插件选项，下一个请求起生效（无需重启 Magpie）。</p>
 
   <section class="card">
-    <h2>折叠策略</h2>
-    <p>这些模式都只改请求，不改客户端会话日志，也不改工具定义或模型路由。</p>
-    <label class="check"><input type="checkbox" id="enabled-toggle"><span>启用「百轮折叠」（同时控制旧版与多规则）</span></label>
-    <div class="field"><label for="rules-mode">配置方式</label><select id="rules-mode"><option value="legacy">旧版 · 单一策略与范围</option><option value="rules">多规则 · 渠道 + 模型</option></select><span class="hint">首次切换到多规则，会把当前旧版策略与范围迁移为第一条规则（全部模型）。旧版字段仍保留；切回旧版后才生效。</span></div>
-    <p id="legacy-mode-hint" class="hint">当前使用旧版单一策略，下方「旧版生效范围」决定渠道，不限制模型。</p>
-    <div class="modes" id="modes">
-      <label class="mode" data-mode="digest"><input type="radio" name="mode" value="digest"><span><strong>digest · 结构化摘要</strong><small>抽取用户指令、计划、改动文件、工具日志和子代理结论；省 token，有损。默认。</small></span></label>
-      <label class="mode" data-mode="transcript"><input type="radio" name="mode" value="transcript"><span><strong>transcript · 文本转写</strong><small>把旧历史按顺序转成纯文本；受下方总长、工具参数与输出上限约束，可能截断，并非原始结构保留。通常不省 token，缓存更友好。</small></span></label>
-      <label class="mode" data-mode="handoff"><input type="radio" name="mode" value="handoff"><span><strong>handoff · 轻量交接</strong><small>只带最近 N 轮和一份交接单，可选轮换缓存键；上下文最干净，丢得最多。</small></span></label>
-      <label class="mode" data-mode="warn"><input type="radio" name="mode" value="warn"><span><strong>warn · 到阈值报错</strong><small>不折叠；请求达到阈值时直接返回“需要压缩上下文”的错误，由你或 Agent 手动压缩（如 /compact）后再继续。</small></span></label>
-    </div>
-  </section>
-
-  <section class="card" id="rules-panel" hidden>
-    <h2>多规则 · 渠道 + 模型</h2>
-    <p>从上到下，第一条启用且匹配的规则生效；禁用的规则忽略。无匹配时原样直通，不回退到旧版策略；空规则列表也全部直通。</p>
-    <p>每条规则只覆盖模式与范围。渠道条件（全部渠道 OR provider ID OR origin 域名）AND 模型条件；可指定一个或多个模型，逗号或换行分隔。模型留空或包含 <code>*</code> 表示全部模型；其余必须是区分大小写的上游裸模型 ID，不填 <code>provider/model</code>，不支持模型 glob 通配，也不改变路由。</p>
-    <p>provider 与模型建议仅来自本地已配置列表，不联网查询；没有建议也可手动输入。Origin 支持 <code>relay.example.com</code>、<code>https://api.example.com</code>、<code>*.example.com</code>，不做子串匹配。</p>
-    <div id="rules-list"></div>
-    <p id="rules-empty" class="hint" hidden>当前没有规则：所有请求原样直通（不会使用旧版范围）。</p>
-    <button id="add-rule" type="button">添加规则</button>
-  </section>
-
-  <section class="card">
-    <h2>全局共享 · 触发阈值</h2>
-    <p>所有规则共用这些阈值，不可逐条设置。上游按“连续 assistant 段（run）”计数。100 轮上限建议触发值 85。</p>
-    <div class="grid">
-      <div class="field"><label for="max-runs">触发 run 数</label><input type="number" id="max-runs" min="12" max="999" step="1"></div>
-      <div class="field"><label for="keep-recent">折叠后保留最近 run 数</label><input type="number" id="keep-recent" min="4" max="94" step="1"><span class="hint">同时决定折叠步长 stride = max(5, 触发 run 数 − 保留 run 数)</span></div>
-      <div class="field" id="keep-handoff-wrap" hidden><label for="handoff-keep">handoff 保留 run 数</label><input type="number" id="handoff-keep" min="4" max="94" step="1"></div>
-      <div class="field"><label for="record-port">记录服务端口（127.0.0.1）</label><input type="number" id="record-port" min="1024" max="65535" step="1"><span class="hint">改动后需重载插件才换端口</span></div>
-    </div>
-    <div class="hint" id="stride-hint"></div>
-  </section>
-
-  <section class="card" id="legacy-scope">
-    <h2>旧版生效范围 <span id="scope-count" class="hint"></span></h2>
-    <p>只对命中的 provider 改写请求；其他供应商 100% 原样直通。命中规则是 OR：provider id 精确等于任一 ID，或其 origin 域名命中任一域名。</p>
-    <label class="check"><input type="checkbox" id="match-all"><span>全部 provider（显式全开）</span></label>
-    <div class="chips" id="provider-chips"></div>
-    <div class="field"><label for="providers-input">Provider ID（逗号分隔，精确匹配）</label><input type="text" id="providers-input" spellcheck="false"></div>
-    <div class="field"><label for="origins-input">Origin / 域名（独立列表，逗号或换行分隔）</label><textarea id="origins-input" rows="3" spellcheck="false"></textarea></div>
-    <p class="hint">支持 <code>relay.example.com</code>、<code>https://api.example.com</code>、<code>*.example.com</code>；不做子串匹配。</p>
-  </section>
-
-  <section class="card">
-    <h2>warn 的渠道匹配限制</h2>
-    <p>warn 在 routing-before 阶段仅能从请求的 <code>provider/model</code> 前缀推断 provider，无法知道最终路由组或 fallback 渠道。渠道专用的 warn 规则需要直接请求 <code>provider/model</code>；origin 规则重叠且无法确定时保守直通。digest / transcript / handoff 自动模式使用实际选中的 provider 与上游 <code>body.model</code> 匹配。</p>
+    <h2>模式策略</h2>
+    <p>全局开关控制所有模式；每个模式也可单独启用。若同一渠道和模型同时命中多个已启用模式且达到各自阈值，按页面顺序只执行第一个已触发者：digest → transcript → handoff → warn。渠道建议来自本地 provider 列表，不能获取时仍可手动输入。</p>
+    <label class="check"><input type="checkbox" id="enabled-toggle"><span>启用「百轮折叠」</span></label>
+    <div id="mode-cards"></div>
   </section>
 
   <section class="card">
     <h2>全局共享 · 高级</h2>
-    <p>以下字符上限、缓存选项与记录设置对所有规则共享；规则不覆盖这些设置。transcript 设置非零上限会截断内容。</p>
+    <p>以下字符上限、缓存选项与记录设置对所有模式共享；触发阈值和模式相关保留数量分别在各模式卡片内设置。</p>
     <div class="grid">
+      <div class="field"><label for="record-port">记录服务端口（127.0.0.1）</label><input type="number" id="record-port" min="1024" max="65535" step="1"><span class="hint">改动后需重载插件才换端口</span></div>
       <div class="field"><label for="max-digest-chars">digest 最大字符数（实际封顶 18000）</label><input type="number" id="max-digest-chars" min="2000" max="60000" step="1000"><span class="hint">超限时按栏目优先级裁剪，始终保留摘要头与「续跑要求」</span></div>
       <div class="field"><label for="max-transcript-chars">transcript 最大字符数（0 = 不截断）</label><input type="number" id="max-transcript-chars" min="0" max="2000000" step="1000"><span class="hint">非零后截断点随 epoch 移动，跨 epoch 可能多一次缓存重建</span></div>
       <div class="field"><label for="max-transcript-tool-output">transcript 单条工具输出上限（0 = 原样）</label><input type="number" id="max-transcript-tool-output" min="0" max="2000000" step="100"><span class="hint">只截断每条输出，不改变行序；压长 prompt 通常最划算</span></div>
       <div class="field"><label for="max-transcript-tool-args">transcript 单条工具参数上限（0 = 原样）</label><input type="number" id="max-transcript-tool-args" min="0" max="2000000" step="100"><span class="hint">只截断每条参数，不改变行序</span></div>
     </div>
     <div class="field"><label for="transcript-truncate">transcript 总长截断方式</label><select id="transcript-truncate"><option value="headTail">头 + 尾（推荐，保留最近折叠轮次）</option><option value="tail">只保最近</option><option value="head">只保开头（旧行为，会丢最近折叠轮次）</option></select><span class="hint">截断会改变折叠文本的前缀，可能带来一次缓存重建；只在设置了总字符上限时生效。</span></div>
-    <div class="field"><label for="record-retention-days">处理记录保留天数（0 = 永久保留）</label><input type="number" id="record-retention-days" min="0" max="3650" step="1"><span class="hint">超过该天数的折叠记录会自动删除，以节省日志占用；只删插件写入的 [magpie-turn-fold] 标记行，Magpie 其他日志不动。自动清理的时间、条数或失败原因显示在记录页。也可在记录页手动删除。</span></div>
-    <label class="check"><input type="checkbox" id="cache-key-affinity"><span>请求未带 <code>prompt_cache_key</code> 时生成稳定键（提升上游缓存亲和，需上游支持该字段）</span></label>
+    <div class="field"><label for="record-retention-days">处理记录保留天数（0 = 永久保留）</label><input type="number" id="record-retention-days" min="0" max="3650" step="1"><span class="hint">超过该天数的折叠记录会自动删除；只删插件写入的标记行。</span></div>
+    <label class="check"><input type="checkbox" id="cache-key-affinity"><span>请求未带 <code>prompt_cache_key</code> 时生成稳定键（需上游支持该字段）</span></label>
     <label class="check"><input type="checkbox" id="rotate-cache-key"><span>handoff 时轮换 <code>prompt_cache_key</code></span></label>
     <label class="check"><input type="checkbox" id="log-compactions"><span>在 Magpie 日志里记录每次折叠（只记 provider / 模式 / run 数，不记正文）</span></label>
   </section>
 
-  <div class="actions">
-    <button id="save-btn" class="primary" type="button">保存</button>
-    <button id="reload-btn" type="button">还原</button>
-    <span id="toast" class="toast" role="status"></span>
-  </div>
+  <section class="card">
+    <h2>warn 的渠道匹配限制</h2>
+    <p>warn 在 routing-before 阶段仅能从请求的 <code>provider/model</code> 前缀推断 provider，无法知道最终路由组或 fallback 渠道。渠道专用的 warn 需要直接请求 <code>provider/model</code>；origin 规则重叠且无法确定时保守直通。digest / transcript / handoff 自动模式使用实际选中的 provider 与上游 <code>body.model</code> 匹配。</p>
+  </section>
 
+  <div class="actions"><button id="save-btn" class="primary" type="button" disabled>保存</button><button id="reload-btn" type="button">还原</button><span id="toast" class="toast" role="status"></span></div>
 <script>
 (function () {
-  var loaded = null;
+  var loaded = null, knownProviders = [];
+  var MODE_INFO = {
+    digest: ["结构化摘要", "抽取用户指令、计划、改动文件和工具日志；省 token，有损。"],
+    transcript: ["文本转写", "把旧历史按顺序转成纯文本；可能截断，通常不省 token，但缓存更友好。"],
+    handoff: ["轻量交接", "只带最近 N 轮和一份交接单；上下文最干净，丢得最多。"],
+    warn: ["到阈值报错", "不折叠；达到阈值时返回需要压缩上下文的错误。"]
+  };
+  var drafts = {};
   function $(id) { return document.getElementById(id); }
   function clampInt(v, fb, min, max) { var n = parseInt(String(v == null ? "" : v), 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb; }
   function parseList(t) { return String(t || "").split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean); }
+  function makeNode(tag, text, parent) { var node = document.createElement(tag); if (text != null) node.textContent = text; if (parent) parent.appendChild(node); return node; }
   try { var th = new URL(location.href).searchParams.get("theme"); if (th === "dark" || th === "light") document.documentElement.dataset.theme = th; } catch (e) {}
-
-  function mode() { var r = document.querySelector('input[name="mode"]:checked'); return r ? r.value : "digest"; }
-  function sync() {
-    var m = mode();
-    var multi = $("rules-mode").value === "rules";
-    var activeModes = multi ? (ruleDraft || []).filter(function (r) { return r.enabled; }).map(function (r) { return r.foldMode; }) : [m];
-    var handoff = activeModes.indexOf("handoff") >= 0;
-    $("modes").hidden = multi;
-    $("legacy-mode-hint").hidden = multi;
-    $("legacy-scope").hidden = multi;
-    $("rules-panel").hidden = !multi;
-    var matchAll = $("match-all").checked;
-    document.querySelectorAll(".mode").forEach(function (c) { c.classList.toggle("active", c.dataset.mode === m); });
-    $("keep-handoff-wrap").hidden = !handoff;
-    $("rotate-cache-key").disabled = !handoff;
-    $("providers-input").disabled = matchAll;
-    $("origins-input").disabled = matchAll;
-    var maxRuns = clampInt($("max-runs").value, 85, 12, 999);
-    $("keep-recent").max = $("handoff-keep").max = Math.max(4, maxRuns - 5);
-    var keep = clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5));
-    var stride = Math.max(5, maxRuns - keep);
-    $("stride-hint").textContent = multi
-      ? "全局阈值 " + maxRuns + " run；digest / transcript 步长 " + stride + "，保留最近 " + keep + " run；handoff 使用独立的共享保留数；warn 达阈值报错，不折叠。"
-      : m === "warn"
-      ? "达到 " + maxRuns + " 个 run 时返回“需要压缩上下文”的错误，不做折叠；可把阈值设得比 100 上限更早以提前手动压缩。"
-      : "每 " + stride + " 轮折一次：第一次在请求已有 " + maxRuns + " 个 run 时折叠，之后每再增加 " + stride + " 个 run 折一次；折叠后约保留 " + keep + " 个最近 run。";
-    var ids = parseList($("providers-input").value), origins = parseList($("origins-input").value);
-    $("scope-count").textContent = matchAll ? "全部 provider" : ids.length + " 个 ID · " + origins.length + " 个域名";
-    renderChips();
+  function defaultMode(id) { return { enabled: id === "digest", matchAll: false, providers: id === "digest" ? ["example-relay"] : [], origins: id === "digest" ? ["relay.example.com"] : [], models: [], maxRuns: 85, keepRecentRuns: 30, handoffKeepRuns: 12 }; }
+  function normalizeMode(value, id) {
+    var d = defaultMode(id), m = value && typeof value === "object" ? value : {};
+    return { enabled: m.enabled === undefined ? d.enabled : m.enabled === true, matchAll: m.matchAll === true, providers: Array.isArray(m.providers) ? m.providers.slice() : d.providers.slice(),
+      origins: Array.isArray(m.origins) ? m.origins.slice() : d.origins.slice(), models: Array.isArray(m.models) ? m.models.slice() : d.models.slice(),
+      maxRuns: m.maxRuns != null ? m.maxRuns : d.maxRuns, keepRecentRuns: m.keepRecentRuns != null ? m.keepRecentRuns : d.keepRecentRuns,
+      handoffKeepRuns: m.handoffKeepRuns != null ? m.handoffKeepRuns : d.handoffKeepRuns };
   }
-  var knownProviders = [];
-  // null is legacy/unmigrated; [] is an intentional pass-through rule set.
-  var ruleDraft = null;
-  function copyRule(r) {
-    return { name: typeof r.name === "string" ? r.name : "", enabled: r.enabled !== false,
-      foldMode: ["digest", "transcript", "handoff", "warn"].indexOf(r.foldMode) >= 0 ? r.foldMode : "digest",
-      matchAll: r.matchAll === true, providers: Array.isArray(r.providers) ? r.providers.slice() : [],
-      origins: Array.isArray(r.origins) ? r.origins.slice() : [], models: Array.isArray(r.models) ? r.models.slice() : [] };
+  function renderMode(id, preserveInput) {
+    var draft = drafts[id], card = $("mode-" + id), providerBox = $("provider-chips-" + id), modelBox = $("model-chips-" + id);
+    if (!draft || !card || !providerBox || !modelBox) return;
+    card.classList.toggle("inactive", !draft.enabled);
+    $("enabled-" + id).checked = draft.enabled;
+    $("match-all-" + id).checked = draft.matchAll;
+    if (preserveInput !== "providers-" + id) $("providers-" + id).value = draft.providers.join(", ");
+    $("origins-" + id).value = draft.origins.join("\n");
+    if (preserveInput !== "models-" + id) $("models-" + id).value = draft.models.join("\n");
+    $("max-runs-" + id).value = draft.maxRuns;
+    if (id === "digest" || id === "transcript") $("keep-recent-" + id).value = draft.keepRecentRuns;
+    if (id === "handoff") $("handoff-keep-" + id).value = draft.handoffKeepRuns;
+    providerBox.textContent = ""; modelBox.textContent = "";
+    if (!draft.matchAll) knownProviders.forEach(function (p) {
+      var pid = String(p.id || ""); if (!pid) return;
+      var on = draft.providers.some(function (v) { return v.toLowerCase() === pid.toLowerCase(); });
+      var b = makeNode("button", p.name && p.name !== p.id ? p.name + " (" + pid + ")" : pid, providerBox);
+      b.type = "button"; b.className = "chip" + (on ? " selected" : ""); b.title = pid + (p.origin ? " · " + p.origin : "");
+      b.addEventListener("click", function () { if (on) draft.providers = draft.providers.filter(function (v) { return v.toLowerCase() !== pid.toLowerCase(); }); else draft.providers.push(pid); renderMode(id); });
+    });
+    // Model suggestions are restricted to selected provider IDs. matchAll and origin-only scopes have no reliable channel list.
+    var models = [];
+    if (!draft.matchAll) knownProviders.forEach(function (p) {
+      var selected = draft.providers.some(function (v) { return v.toLowerCase() === String(p.id || "").toLowerCase(); });
+      if (selected) (Array.isArray(p.models) ? p.models : []).forEach(function (m) { if (typeof m === "string" && models.indexOf(m) < 0) models.push(m); });
+    });
+    models.forEach(function (m) {
+      var on = draft.models.indexOf(m) >= 0, b = makeNode("button", m, modelBox); b.type = "button"; b.className = "chip" + (on ? " selected" : "");
+      b.addEventListener("click", function () { if (on) draft.models = draft.models.filter(function (v) { return v !== m; }); else draft.models.push(m); renderMode(id); });
+    });
+    $("providers-" + id).disabled = $("origins-" + id).disabled = draft.matchAll;
+    var max = clampInt(draft.maxRuns, 85, 12, 999);
+    ["digest", "transcript"].forEach(function (m) { var input = $("keep-recent-" + m); input.max = Math.max(4, clampInt(drafts[m].maxRuns, 85, 12, 999) - 5); });
+    $("handoff-keep-handoff").max = Math.max(4, clampInt(drafts.handoff.maxRuns, 85, 12, 999) - 5);
   }
-  function legacyRule() {
-    return copyRule({ name: "旧版策略", enabled: true, foldMode: mode(), matchAll: $("match-all").checked,
-      providers: parseList($("providers-input").value), origins: parseList($("origins-input").value), models: [] });
-  }
-  function makeNode(tag, text, parent) {
-    var node = document.createElement(tag);
-    if (text != null) node.textContent = text;
-    if (parent) parent.appendChild(node);
-    return node;
-  }
-  function renderRules() {
-    var list = $("rules-list"); list.textContent = "";
-    $("rules-empty").hidden = !!(ruleDraft && ruleDraft.length);
-    (ruleDraft || []).forEach(function (rule, index) {
-      var card = makeNode("div", null, list); card.className = "rule";
-      var head = makeNode("div", null, card); head.className = "rule-head";
-      makeNode("strong", "规则 " + (index + 1) + " · 优先级 " + (index + 1), head);
-      function action(text, key, disabled, fn) {
-        var b = makeNode("button", text, head); b.type = "button"; b.dataset.action = key; b.disabled = disabled;
-        b.addEventListener("click", fn);
-      }
-      action("上移", "up", index === 0, function () { var r = ruleDraft.splice(index, 1)[0]; ruleDraft.splice(index - 1, 0, r); renderRules(); sync(); });
-      action("下移", "down", index === ruleDraft.length - 1, function () { var r = ruleDraft.splice(index, 1)[0]; ruleDraft.splice(index + 1, 0, r); renderRules(); sync(); });
-      action("删除", "delete", false, function () { ruleDraft.splice(index, 1); renderRules(); sync(); });
+  function buildCards() {
+    var root = $("mode-cards"); root.textContent = "";
+    ["digest", "transcript", "handoff", "warn"].forEach(function (id) {
+      var card = makeNode("section", null, root); card.className = "mode-card"; card.id = "mode-" + id;
+      var title = makeNode("div", null, card); title.className = "mode-title";
+      var toggle = makeNode("input", null, title); toggle.type = "checkbox"; toggle.id = "enabled-" + id; toggle.addEventListener("change", function () { drafts[id].enabled = toggle.checked; });
+      var heading = makeNode("h3", id + " · " + MODE_INFO[id][0], title);
+      makeNode("p", MODE_INFO[id][1], card);
       function field(key, label, tag, type) {
-        var wrap = makeNode("div", null, card); wrap.className = "field";
-        var id = "rule-" + index + "-" + key;
-        var caption = makeNode("label", label, wrap); caption.htmlFor = id;
-        var input = makeNode(tag || "input", null, wrap); input.id = id; input.dataset.field = key;
-        if (type) input.type = type;
-        input.spellcheck = false;
-        return input;
+        var wrap = makeNode("div", null, card); wrap.className = "field"; var inputId = key + "-" + id;
+        var labelNode = makeNode("label", label, wrap); labelNode.htmlFor = inputId;
+        var input = makeNode(tag || "input", null, wrap); input.id = inputId; if (type) input.type = type; return input;
       }
-      var enabled = field("enabled", "启用此规则", "input", "checkbox"); enabled.checked = rule.enabled;
-      enabled.addEventListener("change", function () { rule.enabled = enabled.checked; sync(); });
-      var name = field("name", "规则名称", "input", "text"); name.value = rule.name;
-      name.addEventListener("input", function () { rule.name = name.value; });
-      var modeSelect = field("foldMode", "折叠模式", "select");
-      [["digest", "结构化摘要"], ["transcript", "文本转写（可能截断）"], ["handoff", "轻量交接"], ["warn", "到阈值报错"]].forEach(function (entry) {
-        var option = makeNode("option", entry[0] + " · " + entry[1], modeSelect); option.value = entry[0];
-      });
-      modeSelect.value = rule.foldMode;
-      modeSelect.addEventListener("change", function () { rule.foldMode = modeSelect.value; sync(); });
-      var all = field("matchAll", "全部渠道（仍需满足模型条件）", "input", "checkbox"); all.checked = rule.matchAll;
-      var chips = makeNode("div", null, card); chips.className = "chips"; chips.dataset.field = "provider-chips";
-      var providers = field("providers", "Provider ID（逗号或换行分隔，可手动输入）", "textarea"); providers.rows = 2; providers.value = rule.providers.join(", ");
-      var origins = field("origins", "Origin / 域名（逗号或换行分隔）", "textarea"); origins.rows = 2; origins.value = rule.origins.join("\n");
-      var modelChips = makeNode("div", null, card); modelChips.className = "chips"; modelChips.dataset.field = "model-chips";
-      var models = field("models", "上游模型 ID（裸 ID，可手动输入多个；留空或 * = 全部模型）", "textarea"); models.rows = 2; models.value = rule.models.join("\n");
-      makeNode("p", "渠道与模型必须同时匹配；模型名区分大小写，不支持 glob，不填 provider/model。规则只改模式与范围，阈值和上限全局共享。", card);
-      function suggestions() {
-        providers.disabled = origins.disabled = rule.matchAll;
-        chips.textContent = ""; modelChips.textContent = "";
-        var selected = rule.providers.map(function (id) { return id.toLowerCase(); });
-        var modelSuggestions = [];
-        knownProviders.forEach(function (p) {
-          var on = selected.indexOf(String(p.id).toLowerCase()) >= 0;
-          var b = makeNode("button", p.name && p.name !== p.id ? p.name + " (" + p.id + ")" : p.id, chips);
-          b.type = "button"; b.className = "chip" + (rule.matchAll || on ? " selected" : ""); b.disabled = rule.matchAll;
-          b.title = String(p.id) + (p.origin ? " · " + p.origin : "");
-          b.addEventListener("click", function () {
-            if (on) rule.providers = rule.providers.filter(function (id) { return id.toLowerCase() !== String(p.id).toLowerCase(); });
-            else rule.providers.push(p.id);
-            providers.value = rule.providers.join(", "); suggestions();
-          });
-          // Suggestions are advisory, including models from other channels so origin-only/manual scopes stay usable.
-          (Array.isArray(p.models) ? p.models : []).forEach(function (id) {
-            if (typeof id === "string" && modelSuggestions.indexOf(id) < 0) modelSuggestions.push(id);
-          });
-        });
-        modelSuggestions.forEach(function (id) {
-          var on = rule.models.indexOf(id) >= 0;
-          var b = makeNode("button", id, modelChips); b.type = "button"; b.className = "chip" + (on ? " selected" : "");
-          b.addEventListener("click", function () {
-            if (on) rule.models = rule.models.filter(function (m) { return m !== id; }); else rule.models.push(id);
-            models.value = rule.models.join("\n"); suggestions();
-          });
-        });
+      var match = field("match-all", "全部渠道（不限定 provider）", "input", "checkbox");
+      match.addEventListener("change", function () { drafts[id].matchAll = match.checked; renderMode(id); });
+      var providers = field("providers", "Provider ID（逗号分隔，可手动输入）", "input", "text"); providers.spellcheck = false;
+      var pchips = makeNode("div", null, card); pchips.className = "chips"; pchips.id = "provider-chips-" + id;
+      providers.addEventListener("input", function () { drafts[id].providers = parseList(providers.value); renderMode(id, "providers-" + id); });
+      var origins = field("origins", "Origin / 域名（逗号或换行分隔）", "textarea"); origins.rows = 2; origins.spellcheck = false;
+      origins.addEventListener("input", function () { drafts[id].origins = parseList(origins.value); });
+      var models = field("models", "模型 ID（裸 ID，可手动输入多个；留空或 * = 全部模型）", "textarea"); models.rows = 2; models.spellcheck = false;
+      var mchips = makeNode("div", null, card); mchips.className = "chips"; mchips.id = "model-chips-" + id;
+      models.addEventListener("input", function () { drafts[id].models = parseList(models.value); renderMode(id, "models-" + id); });
+      makeNode("p", "渠道命中逻辑：全部渠道 OR provider ID OR origin；并且满足模型条件。仅显示所选 provider 的模型建议；建议不可用时可直接输入模型 ID。", card);
+      field("max-runs", "触发阈值（连续 assistant run 数）", "input", "number").min = "12"; $("max-runs-" + id).max = "999";
+      $("max-runs-" + id).addEventListener("input", function (event) { drafts[id].maxRuns = event.target.value; renderMode(id); });
+      if (id === "digest" || id === "transcript") {
+        field("keep-recent", "折叠后保留最近 run 数", "input", "number").min = "4";
+        $("keep-recent-" + id).addEventListener("input", function (event) { drafts[id].keepRecentRuns = event.target.value; });
       }
-      all.addEventListener("change", function () { rule.matchAll = all.checked; suggestions(); });
-      providers.addEventListener("input", function () { rule.providers = parseList(providers.value); suggestions(); });
-      origins.addEventListener("input", function () { rule.origins = parseList(origins.value); });
-      models.addEventListener("input", function () { rule.models = parseList(models.value); suggestions(); });
-      suggestions();
+      if (id === "handoff") {
+        field("handoff-keep", "handoff 保留 run 数", "input", "number").min = "4";
+        $("handoff-keep-handoff").addEventListener("input", function (event) { drafts[id].handoffKeepRuns = event.target.value; });
+      }
     });
-  }
-  function renderChips() {
-    var box = $("provider-chips"); if (!box) return;
-    box.textContent = "";
-    if (!knownProviders.length) { box.hidden = true; return; }
-    box.hidden = false;
-    var matchAll = $("match-all").checked;
-    var active = {};
-    parseList($("providers-input").value).forEach(function (v) { active[v.toLowerCase()] = true; });
-    knownProviders.forEach(function (p) {
-      var b = document.createElement("button");
-      b.type = "button";
-      var on = matchAll || active[String(p.id).toLowerCase()];
-      b.className = "chip" + (on ? " selected" : "");
-      b.textContent = p.name && p.name !== p.id ? p.name + " (" + p.id + ")" : p.id;
-      if (p.origin) b.title = p.id + " · " + p.origin;
-      b.disabled = matchAll;
-      b.addEventListener("click", function () {
-        var vals = parseList($("providers-input").value);
-        var idx = vals.findIndex(function (v) { return v.toLowerCase() === String(p.id).toLowerCase(); });
-        if (idx >= 0) vals.splice(idx, 1); else vals.push(p.id);
-        $("providers-input").value = vals.join(", ");
-        sync();
-      });
-      box.appendChild(b);
-    });
-  }
-  async function loadProviders() {
-    try {
-      var r = await fetch("providers.json?t=" + Date.now(), { cache: "no-store" });
-      var j = await r.json();
-      if (j && Array.isArray(j.providers)) knownProviders = j.providers;
-    } catch (e) { knownProviders = []; }
-    renderChips();
-    renderRules();
+    ["digest", "transcript", "handoff", "warn"].forEach(renderMode);
   }
   function fill(cfg) {
-    loaded = cfg || {};
-    var c = loaded;
-    ruleDraft = Array.isArray(c.rules) ? c.rules.map(copyRule) : null;
-    $("rules-mode").value = ruleDraft === null ? "legacy" : "rules";
-    renderRules();
-    document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.checked = r.value === (c.foldMode || "digest"); });
-    $("max-runs").value = c.maxRuns != null ? c.maxRuns : 85;
-    $("keep-recent").value = c.keepRecentRuns != null ? c.keepRecentRuns : 30;
-    $("handoff-keep").value = c.handoffKeepRuns != null ? c.handoffKeepRuns : 12;
+    loaded = cfg || {}; var c = loaded;
+    ["digest", "transcript", "handoff", "warn"].forEach(function (id) { drafts[id] = normalizeMode(c.modeConfigs && c.modeConfigs[id], id); });
+    $("enabled-toggle").checked = c.enabled !== false;
     $("record-port").value = c.recordPort != null ? c.recordPort : 3479;
-    $("match-all").checked = c.matchAll === true;
-    $("providers-input").value = Array.isArray(c.providers) ? c.providers.join(", ") : "";
-    $("origins-input").value = Array.isArray(c.origins) ? c.origins.join("\n") : "";
     $("max-digest-chars").value = c.maxDigestChars != null ? c.maxDigestChars : 18000;
     $("max-transcript-chars").value = c.maxTranscriptChars != null ? c.maxTranscriptChars : 0;
     $("max-transcript-tool-output").value = c.maxTranscriptToolOutput != null ? c.maxTranscriptToolOutput : 0;
@@ -319,125 +184,77 @@
     $("transcript-truncate").value = c.transcriptTruncate || "headTail";
     $("cache-key-affinity").checked = c.cacheKeyAffinity === true;
     $("record-retention-days").value = c.recordRetentionDays != null ? c.recordRetentionDays : 30;
-    $("enabled-toggle").checked = c.enabled !== false;
     $("rotate-cache-key").checked = c.rotateCacheKeyOnHandoff !== false;
     $("log-compactions").checked = c.logCompactions !== false;
-    sync();
+    buildCards();
+    $("save-btn").disabled = false;
   }
   function collect() {
-    var maxRuns = clampInt($("max-runs").value, 85, 12, 999);
-    return {
-      enabled: $("enabled-toggle").checked,
-      foldMode: mode(),
-      rules: $("rules-mode").value === "rules" ? (ruleDraft || []).map(copyRule) : null,
-      maxRuns: maxRuns,
-      keepRecentRuns: clampInt($("keep-recent").value, 30, 4, Math.max(4, maxRuns - 5)),
-      handoffKeepRuns: clampInt($("handoff-keep").value, 12, 4, Math.max(4, maxRuns - 5)),
+    var modeConfigs = {};
+    ["digest", "transcript", "handoff", "warn"].forEach(function (id) {
+      var d = drafts[id], max = clampInt(d.maxRuns, 85, 12, 999), item = { enabled: d.enabled, matchAll: d.matchAll,
+        providers: d.providers.slice(), origins: d.origins.slice(), models: d.models.slice(), maxRuns: max };
+      if (id === "digest" || id === "transcript") item.keepRecentRuns = clampInt(d.keepRecentRuns, 30, 4, Math.max(4, max - 5));
+      if (id === "handoff") item.handoffKeepRuns = clampInt(d.handoffKeepRuns, 12, 4, Math.max(4, max - 5));
+      modeConfigs[id] = item;
+    });
+    return { enabled: $("enabled-toggle").checked, modeConfigs: modeConfigs,
       recordPort: clampInt($("record-port").value, 3479, 1024, 65535),
-      matchAll: $("match-all").checked,
-      providers: parseList($("providers-input").value),
-      origins: parseList($("origins-input").value),
       skipCompactionRequests: loaded ? loaded.skipCompactionRequests !== false : true,
-      compactionPromptPrefixes: (loaded && Array.isArray(loaded.compactionPromptPrefixes) && loaded.compactionPromptPrefixes.length) ? loaded.compactionPromptPrefixes.slice() : [],
+      compactionPromptPrefixes: loaded && Array.isArray(loaded.compactionPromptPrefixes) ? loaded.compactionPromptPrefixes.slice() : [],
       rotateCacheKeyOnHandoff: $("rotate-cache-key").checked,
       maxDigestChars: clampInt($("max-digest-chars").value, 18000, 2000, 60000),
       maxTranscriptChars: Number($("max-transcript-chars").value) === 0 ? 0 : clampInt($("max-transcript-chars").value, 0, 2000, 2000000),
       maxTranscriptToolOutput: clampInt($("max-transcript-tool-output").value, 0, 0, 2000000),
       maxTranscriptToolArgs: clampInt($("max-transcript-tool-args").value, 0, 0, 2000000),
-      transcriptTruncate: $("transcript-truncate").value || "headTail",
-      cacheKeyAffinity: $("cache-key-affinity").checked,
-      logCompactions: $("log-compactions").checked,
-      recordRetentionDays: clampInt($("record-retention-days").value, 30, 0, 3650),
-    };
+      transcriptTruncate: $("transcript-truncate").value || "headTail", cacheKeyAffinity: $("cache-key-affinity").checked,
+      logCompactions: $("log-compactions").checked, recordRetentionDays: clampInt($("record-retention-days").value, 30, 0, 3650) };
   }
   function toast(msg, isErr) { var t = $("toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err" : ""); setTimeout(function () { if (t.textContent === msg) t.textContent = ""; }, 5000); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  // Loading must survive the host being briefly restarted (e.g. right after a
-  // save): retry instead of wiping the form to defaults on one failed fetch.
   async function load() {
-    for (var i = 0; i < 24; i++) {
-      try {
-        var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" });
-        var j = await r.json();
-        if (j && j.error) throw new Error(j.error);
-        fill(j && j.config ? j.config : {});
-        return;
-      } catch (e) {
-        if (i === 23) { toast("读取设置失败（插件可能正在重载，请稍后重试）：" + (e.message || e), true); return; }
-        await sleep(700);
-      }
-    }
+    for (var i = 0; i < 24; i++) try { var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" }), j = await r.json(); if (j && j.error) throw new Error(j.error); fill(j && j.config ? j.config : {}); return; }
+    catch (e) { if (i === 23) { toast("读取设置失败（插件可能正在重载，请稍后重试）：" + (e.message || e), true); return; } await sleep(700); }
   }
-  // Saving writes Magpie's plugin options, which makes Magpie restart the plugin
-  // host (this page's server) briefly. The POST may therefore drop; poll until the
-  // host is back and confirm the saved values landed.
   function sameValue(a, b) {
     if (a === b) return true;
-    if (Array.isArray(a) || Array.isArray(b)) {
-      return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every(function (v, i) { return sameValue(v, b[i]); });
-    }
+    if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every(function (v, i) { return sameValue(v, b[i]); });
     if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-    var keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(function (key) { return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]); });
+    var keys = Object.keys(a); return keys.length === Object.keys(b).length && keys.every(function (key) { return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]); });
   }
-  function submittedApplied(config, payload) {
-    return Object.keys(payload).every(function (key) {
-      // An older host may omit rules when the legacy contract is selected.
-      if (key === "rules" && payload[key] === null && config[key] == null) return true;
-      return sameValue(config[key], payload[key]);
-    });
-  }
+  function submittedApplied(config, payload) { return Object.keys(payload).every(function (key) { return sameValue(config[key], payload[key]); }); }
   async function confirmApplied(payload) {
-    for (var i = 0; i < 20; i++) {
-      await sleep(600);
-      try {
-        var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" });
-        var j = await r.json();
-        var c = j && j.config;
-        if (c && submittedApplied(c, payload)) return c;
-      } catch (e) { /* host still restarting */ }
-    }
+    for (var i = 0; i < 20; i++) { await sleep(600); try { var r = await fetch("config.json?t=" + Date.now(), { cache: "no-store" }), j = await r.json(), c = j && j.config; if (c && submittedApplied(c, payload)) return c; } catch (e) {} }
     return null;
   }
   async function postConfig(payload) {
     var token = window.__TURN_FOLD_TOKEN__ || "";
     var r = await fetch("config.json", { method: "POST", headers: { "content-type": "application/json", "x-turn-fold-token": token }, body: JSON.stringify(payload) });
-    var j = await r.json();
-    if (r.ok && !(j && j.error)) return { ok: true, config: j.config || payload };
+    var j = await r.json(); if (r.ok && !(j && j.error)) return { ok: true, config: j.config || payload };
     return { ok: false, error: (j && j.error) || ("HTTP " + r.status) };
   }
   $("save-btn").addEventListener("click", async function () {
-    var btn = $("save-btn"); btn.disabled = true;
-    var payload = collect();
-    var res = null, err = null;
-    try { res = await postConfig(payload); } catch (e) { err = e.message || String(e); }
+    var btn = $("save-btn"); btn.disabled = true; var payload = null, res = null, err = null;
+    try {
+      payload = collect();
+      res = await postConfig(payload);
+    } catch (e) { err = e.message || String(e); }
+    if (!payload) { toast("设置尚未读取完成，请稍后重试", true); btn.disabled = false; return; }
     if (res && res.ok) { fill(res.config); toast("已保存，下一个请求起生效"); btn.disabled = false; return; }
     if (res && !res.ok) err = res.error;
-    // The POST may have dropped while the host restarted after writing it.
-    // Confirm first; only re-send if it truly did not land.
     var confirmed = await confirmApplied(payload);
     if (confirmed) { fill(confirmed); toast("已保存（插件重载完成）"); btn.disabled = false; return; }
     try { res = await postConfig(payload); } catch (e) { err = e.message || String(e); }
     if (res && res.ok) { fill(res.config); toast("已保存，下一个请求起生效"); btn.disabled = false; return; }
     if (res && !res.ok) err = res.error;
-    toast("保存失败：" + (err || "未能确认，请稍后刷新"), true);
-    btn.disabled = false;
-  });
-  $("rules-mode").addEventListener("change", function () {
-    if ($("rules-mode").value === "rules" && ruleDraft === null) ruleDraft = [legacyRule()];
-    renderRules(); sync();
-  });
-  $("add-rule").addEventListener("click", function () {
-    if (!ruleDraft) ruleDraft = [];
-    ruleDraft.push(copyRule({ name: "规则 " + (ruleDraft.length + 1), enabled: true, foldMode: "digest" }));
-    renderRules(); sync();
+    toast("保存失败：" + (err || "未能确认，请稍后刷新"), true); btn.disabled = false;
   });
   $("reload-btn").addEventListener("click", load);
-  document.querySelectorAll('input[name="mode"]').forEach(function (r) { r.addEventListener("change", sync); });
-  ["max-runs", "keep-recent", "providers-input", "origins-input"].forEach(function (id) { $(id).addEventListener("input", sync); });
-  $("match-all").addEventListener("change", sync);
-  load();
-  loadProviders();
+  async function loadProviders() {
+    try { var r = await fetch("providers.json?t=" + Date.now(), { cache: "no-store" }), j = await r.json(); if (j && Array.isArray(j.providers)) knownProviders = j.providers; } catch (e) { knownProviders = []; }
+    ["digest", "transcript", "handoff", "warn"].forEach(renderMode);
+  }
+  load(); loadProviders();
 })();
 </script>
 </body>

@@ -2,17 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS, normalizeOptions, providerMatches, originMatches } from "../src/options.mjs";
 
-test("defaults include the relay provider and digest mode", () => {
+test("defaults configure four mode panels with digest enabled", () => {
   const opts = normalizeOptions({});
-  assert.equal(opts.foldMode, "digest");
-  assert.equal(opts.maxRuns, 85);
-  assert.equal(opts.keepRecentRuns, 30);
-  assert.deepEqual(opts.providers, ["example-relay"]);
-  assert.deepEqual(DEFAULTS.origins, ["relay.example.com"]);
+  assert.deepEqual(Object.keys(opts.modeConfigs), ["digest", "transcript", "handoff", "warn"]);
+  assert.equal(opts.modeConfigs.digest.enabled, true);
+  assert.equal(opts.modeConfigs.digest.maxRuns, 85);
+  assert.equal(opts.modeConfigs.digest.keepRecentRuns, 30);
+  assert.deepEqual(opts.modeConfigs.digest.providers, ["example-relay"]);
+  assert.deepEqual(DEFAULTS.modeConfigs.digest.origins, ["relay.example.com"]);
+  assert.equal(opts.modeConfigs.transcript.enabled, false);
+});
+
+test("new package defaults do not override saved legacy settings during migration", () => {
+  const migrated = normalizeOptions({ ...DEFAULTS, foldMode: "handoff", maxRuns: 77,
+    handoffKeepRuns: 9, providers: ["saved-provider"], origins: [] });
+  assert.equal(migrated.modeConfigs.digest.enabled, false);
+  assert.equal(migrated.modeConfigs.handoff.enabled, true);
+  assert.equal(migrated.modeConfigs.handoff.maxRuns, 77);
+  assert.equal(migrated.modeConfigs.handoff.handoffKeepRuns, 9);
+  assert.deepEqual(migrated.modeConfigs.handoff.providers, ["saved-provider"]);
 });
 
 test("provider id matching is exact, not a substring", () => {
-  const opts = normalizeOptions({ providers: ["example-key"], origins: [] });
+  const opts = normalizeOptions({ modeConfigs: { digest: { enabled: true, providers: ["example-key"], origins: [], models: [] } } }).modeConfigs.digest;
   assert.equal(providerMatches({ id: "example-key", origin: "https://other.example" }, opts), true);
   assert.equal(providerMatches({ id: "my-example-key-test", origin: "https://other.example" }, opts), false);
 });
@@ -27,28 +39,32 @@ test("origin matching accepts a bare host, a full origin and a wildcard", () => 
 });
 
 test("a custom local provider id still matches by origin", () => {
-  const opts = normalizeOptions({ providers: ["not-this"], origins: ["relay.example.com"] });
+  const opts = normalizeOptions({ modeConfigs: { digest: { enabled: true, providers: ["not-this"], origins: ["relay.example.com"] } } }).modeConfigs.digest;
   assert.equal(providerMatches({ id: "renamed", origin: "https://relay.example.com" }, opts), true);
 });
 
 test("matchAll and the * provider switch every provider on", () => {
-  assert.equal(providerMatches({ id: "anything", origin: "https://anything.example" },
-    normalizeOptions({ matchAll: true })), true);
-  assert.equal(providerMatches({ id: "anything", origin: "https://anything.example" },
-    normalizeOptions({ providers: ["*"], origins: [] })), true);
+  const provider = { id: "anything", origin: "https://anything.example" };
+  assert.equal(providerMatches(provider,
+    normalizeOptions({ modeConfigs: { digest: { enabled: true, matchAll: true } } }).modeConfigs.digest), true);
+  assert.equal(providerMatches(provider,
+    normalizeOptions({ modeConfigs: { digest: { enabled: true, providers: ["*"], origins: [] } } }).modeConfigs.digest), true);
 });
 
-test("options are clamped and invalid modes fall back to digest", () => {
-  const opts = normalizeOptions({
-    foldMode: "nope",
-    maxRuns: 5,
-    keepRecentRuns: 999,
-    maxDigestChars: 1,
-    maxTranscriptChars: 5,
-  });
-  assert.equal(opts.foldMode, "digest");
-  assert.equal(opts.maxRuns, 12);
-  assert.ok(opts.keepRecentRuns <= 7);
+test("mode-specific thresholds are clamped independently", () => {
+  const opts = normalizeOptions({ modeConfigs: {
+    digest: { enabled: true, maxRuns: 5, keepRecentRuns: 999 },
+    transcript: { enabled: true, maxRuns: 200, keepRecentRuns: 20 },
+    handoff: { enabled: true, maxRuns: 80, handoffKeepRuns: 999 },
+    warn: { enabled: true, maxRuns: 50 },
+  }, maxDigestChars: 1, maxTranscriptChars: 5 });
+  assert.equal(opts.modeConfigs.digest.maxRuns, 12);
+  assert.ok(opts.modeConfigs.digest.keepRecentRuns <= 7);
+  assert.equal(normalizeOptions({ modeConfigs: { digest: { maxRuns: 12 } } }).modeConfigs.digest.keepRecentRuns, 7);
+  assert.equal(opts.modeConfigs.transcript.maxRuns, 200);
+  assert.equal(opts.modeConfigs.transcript.keepRecentRuns, 20);
+  assert.ok(opts.modeConfigs.handoff.handoffKeepRuns <= 75);
+  assert.equal(opts.modeConfigs.warn.maxRuns, 50);
   assert.equal(opts.maxDigestChars, 2000);
   assert.equal(opts.maxTranscriptChars, 2000);
 });

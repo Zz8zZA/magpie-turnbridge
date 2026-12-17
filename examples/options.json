@@ -1,14 +1,43 @@
 {
   "enabled": true,
-  "foldMode": "warn",
-  "rules": null,
-  "maxRuns": 85,
-  "keepRecentRuns": 30,
-  "handoffKeepRuns": 12,
+  "modeConfigs": {
+    "digest": {
+      "enabled": true,
+      "matchAll": false,
+      "providers": ["example-relay"],
+      "origins": ["relay.example.com"],
+      "models": [],
+      "maxRuns": 85,
+      "keepRecentRuns": 30
+    },
+    "transcript": {
+      "enabled": false,
+      "matchAll": false,
+      "providers": [],
+      "origins": [],
+      "models": [],
+      "maxRuns": 85,
+      "keepRecentRuns": 30
+    },
+    "handoff": {
+      "enabled": false,
+      "matchAll": false,
+      "providers": [],
+      "origins": [],
+      "models": [],
+      "maxRuns": 85,
+      "handoffKeepRuns": 12
+    },
+    "warn": {
+      "enabled": false,
+      "matchAll": false,
+      "providers": [],
+      "origins": [],
+      "models": [],
+      "maxRuns": 85
+    }
+  },
   "recordPort": 3479,
-  "matchAll": false,
-  "providers": ["example-relay"],
-  "origins": ["relay.example.com"],
   "skipCompactionRequests": true,
   "compactionPromptPrefixes": [
     "You are performing a CONTEXT CHECKPOINT COMPACTION.",

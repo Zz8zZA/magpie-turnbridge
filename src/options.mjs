@@ -1,16 +1,26 @@
 import { clampInt, isObject } from "./shared.mjs";
 
+const MODES = ["digest", "transcript", "handoff", "warn"];
+const FOLD_MODES = new Set(MODES);
+const TRANSCRIPT_TRUNCATE = new Set(["head", "tail", "headTail"]);
+
+function modeDefault(mode) {
+  return {
+    enabled: mode === "digest",
+    matchAll: false,
+    providers: mode === "digest" ? ["example-relay"] : [],
+    origins: mode === "digest" ? ["relay.example.com"] : [],
+    models: [],
+    maxRuns: 85,
+    ...(mode === "digest" || mode === "transcript" ? { keepRecentRuns: 30 } : {}),
+    ...(mode === "handoff" ? { handoffKeepRuns: 12 } : {}),
+  };
+}
+
 // Keep in sync with package.json magpie.options.
 export const DEFAULTS = {
   enabled: true,
-  foldMode: "digest",
-  rules: null,
-  maxRuns: 85,
-  keepRecentRuns: 30,
-  handoffKeepRuns: 12,
-  matchAll: false,
-  providers: ["example-relay"],
-  origins: ["relay.example.com"],
+  modeConfigs: Object.fromEntries(MODES.map((mode) => [mode, modeDefault(mode)])),
   skipCompactionRequests: true,
   compactionPromptPrefixes: [
     "You are performing a CONTEXT CHECKPOINT COMPACTION.",
@@ -28,9 +38,6 @@ export const DEFAULTS = {
   logCompactions: true,
   recordRetentionDays: 30,
 };
-
-const FOLD_MODES = new Set(["digest", "transcript", "handoff", "warn"]);
-const TRANSCRIPT_TRUNCATE = new Set(["head", "tail", "headTail"]);
 
 function stringList(value, fallback) {
   if (!Array.isArray(value)) return fallback.slice();
@@ -51,55 +58,138 @@ function modelList(value) {
   return [...new Set(value.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
 }
 
-function normalizeRules(value) {
-  if (value == null) return null;
-  // A malformed explicit rules value must not reactivate the legacy scope.
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObject).map((rule) => ({
-    name: typeof rule.name === "string" ? rule.name.trim() : "",
-    enabled: rule.enabled !== false && FOLD_MODES.has(rule.foldMode)
-      && (rule.models === undefined || Array.isArray(rule.models)),
-    foldMode: FOLD_MODES.has(rule.foldMode) ? rule.foldMode : DEFAULTS.foldMode,
-    matchAll: rule.matchAll === true,
-    providers: stringList(rule.providers, []),
-    origins: stringList(rule.origins, []),
-    models: modelList(rule.models),
-  }));
+function legacyModelSelector(value) {
+  if (value === undefined) return "*";
+  const models = modelList(value);
+  if (!models.length || models.includes("*")) return "*";
+  return models.slice().sort().join("\u0000");
+}
+
+function legacyRuleSelector(rule) {
+  const providers = stringList(rule.providers, []).map((value) => value.toLowerCase()).sort().join("\u0000");
+  const origins = stringList(rule.origins, []).map((value) => value.toLowerCase()).sort().join("\u0000");
+  return [rule.matchAll === true ? "all" : "scoped", providers, origins, legacyModelSelector(rule.models)].join("\u0001");
+}
+
+function normalizedMode(mode, raw, fallback) {
+  const src = isObject(raw) ? raw : {};
+  const maxRuns = clampInt(src.maxRuns, fallback.maxRuns, 12, 999);
+  const keepMax = Math.max(4, maxRuns - 5);
+  const result = {
+    enabled: (src.enabled === undefined ? fallback.enabled : src.enabled === true)
+      && (src.models === undefined || Array.isArray(src.models)),
+    matchAll: src.matchAll === true,
+    providers: stringList(src.providers, fallback.providers),
+    origins: stringList(src.origins, fallback.origins),
+    models: modelList(src.models === undefined ? fallback.models : src.models),
+    maxRuns,
+  };
+  if (mode === "digest" || mode === "transcript") {
+    result.keepRecentRuns = clampInt(src.keepRecentRuns, Math.min(fallback.keepRecentRuns, keepMax), 4, keepMax);
+  }
+  if (mode === "handoff") {
+    result.handoffKeepRuns = clampInt(src.handoffKeepRuns, Math.min(fallback.handoffKeepRuns, keepMax), 4, keepMax);
+  }
+  return result;
+}
+
+function legacyModeConfigs(src) {
+  const configs = Object.fromEntries(MODES.map((mode) => [mode, modeDefault(mode)]));
+  if (src.rules !== undefined && src.rules !== null && !Array.isArray(src.rules)) {
+    for (const mode of MODES) configs[mode].enabled = false;
+    return configs;
+  }
+  if (Array.isArray(src.rules)) {
+    for (const mode of MODES) {
+      configs[mode].enabled = false;
+      configs[mode].matchAll = false;
+      configs[mode].providers = [];
+      configs[mode].origins = [];
+      configs[mode].models = [];
+    }
+    const seen = new Set();
+    const selectors = new Map();
+    for (const rule of src.rules) {
+      if (!isObject(rule) || !FOLD_MODES.has(rule.foldMode) || rule.enabled === false
+        || (rule.models !== undefined && !Array.isArray(rule.models))) continue;
+      const config = configs[rule.foldMode];
+      const first = !seen.has(rule.foldMode);
+      seen.add(rule.foldMode);
+      if (first) {
+        config.providers = [];
+        config.origins = [];
+        config.models = null;
+      }
+      config.enabled = true;
+      config.matchAll ||= rule.matchAll === true;
+      config.providers = [...new Set(config.providers.concat(stringList(rule.providers, [])))];
+      config.origins = [...new Set(config.origins.concat(stringList(rule.origins, [])))];
+      const selector = legacyRuleSelector(rule);
+      if (!selectors.has(rule.foldMode)) selectors.set(rule.foldMode, new Set());
+      selectors.get(rule.foldMode).add(selector);
+      const models = modelList(rule.models);
+      // Any old rule meaning “all models” means this mode remains all-model.
+      if (!models.length || models.includes("*")) config.models = [];
+      else if (config.models !== null && config.models.length) config.models = [...new Set(config.models.concat(models))];
+      else if (config.models === null) config.models = models;
+      if (Number.isFinite(Number(src.maxRuns))) config.maxRuns = Number(src.maxRuns);
+      if (rule.foldMode === "handoff" && Number.isFinite(Number(src.handoffKeepRuns))) config.handoffKeepRuns = Number(src.handoffKeepRuns);
+      if ((rule.foldMode === "digest" || rule.foldMode === "transcript") && Number.isFinite(Number(src.keepRecentRuns))) config.keepRecentRuns = Number(src.keepRecentRuns);
+    }
+    // modeConfigs is intentionally flat: it cannot preserve provider/model
+    // bindings from multiple old rules. Disable an ambiguous mode rather than
+    // silently turning those bindings into a Cartesian product.
+    for (const mode of MODES) {
+      if ((selectors.get(mode)?.size || 0) > 1) configs[mode].enabled = false;
+    }
+    return configs;
+  }
+  const mode = FOLD_MODES.has(src.foldMode) ? src.foldMode : "digest";
+  for (const name of MODES) {
+    configs[name].enabled = name === mode;
+    if (name !== mode) {
+      configs[name].matchAll = false;
+      configs[name].providers = [];
+      configs[name].origins = [];
+      configs[name].models = [];
+    }
+  }
+  const config = configs[mode];
+  config.enabled = src.enabled !== false;
+  config.matchAll = src.matchAll === true;
+  config.providers = stringList(src.providers, DEFAULTS.modeConfigs.digest.providers);
+  config.origins = stringList(src.origins, DEFAULTS.modeConfigs.digest.origins);
+  config.maxRuns = src.maxRuns;
+  if (mode === "digest" || mode === "transcript") config.keepRecentRuns = src.keepRecentRuns;
+  if (mode === "handoff") config.handoffKeepRuns = src.handoffKeepRuns;
+  return configs;
 }
 
 export function normalizeOptions(raw) {
   const src = isObject(raw) ? raw : {};
-  const foldMode = FOLD_MODES.has(src.foldMode) ? src.foldMode : DEFAULTS.foldMode;
-  const maxRuns = clampInt(src.maxRuns, DEFAULTS.maxRuns, 12, 999);
-  const keepRecentRuns = clampInt(src.keepRecentRuns, DEFAULTS.keepRecentRuns, 4, Math.max(4, maxRuns - 5));
-  const handoffKeepRuns = clampInt(src.handoffKeepRuns, DEFAULTS.handoffKeepRuns, 4, Math.max(4, maxRuns - 5));
+  const hasLegacyConfig = ["foldMode", "rules", "maxRuns", "keepRecentRuns", "handoffKeepRuns", "matchAll", "providers", "origins"]
+    .some((key) => Object.prototype.hasOwnProperty.call(src, key));
+  const modeSource = !hasLegacyConfig && isObject(src.modeConfigs) ? src.modeConfigs : legacyModeConfigs(src);
+  const modeConfigs = Object.fromEntries(MODES.map((mode) => [
+    mode, normalizedMode(mode, modeSource[mode], modeDefault(mode)),
+  ]));
   const transcriptTruncate = TRANSCRIPT_TRUNCATE.has(src.transcriptTruncate)
     ? src.transcriptTruncate : DEFAULTS.transcriptTruncate;
 
   return {
     enabled: src.enabled !== false,
-    foldMode,
-    rules: normalizeRules(src.rules),
-    maxRuns,
-    keepRecentRuns,
-    handoffKeepRuns,
-    matchAll: src.matchAll === true,
-    providers: stringList(src.providers, DEFAULTS.providers),
-    origins: stringList(src.origins, DEFAULTS.origins),
+    modeConfigs,
     skipCompactionRequests: src.skipCompactionRequests !== false,
     compactionPromptPrefixes: stringList(src.compactionPromptPrefixes, DEFAULTS.compactionPromptPrefixes),
     rotateCacheKeyOnHandoff: src.rotateCacheKeyOnHandoff !== false,
     maxDigestChars: clampInt(src.maxDigestChars, DEFAULTS.maxDigestChars, 2000, 60000),
     maxTranscriptChars: src.maxTranscriptChars === 0 ? 0
       : clampInt(src.maxTranscriptChars, DEFAULTS.maxTranscriptChars, 2000, 2000000),
-    // Per-item caps for transcript mode. 0 = keep the item verbatim.
     maxTranscriptToolOutput: clampInt(src.maxTranscriptToolOutput, 0, 0, 2000000),
     maxTranscriptToolArgs: clampInt(src.maxTranscriptToolArgs, 0, 0, 2000000),
     transcriptTruncate,
     cacheKeyAffinity: src.cacheKeyAffinity === true,
     logCompactions: src.logCompactions !== false,
-    // 0 = keep records forever. The local service removes older marked log
-    // lines on start/hourly and on demand from the records page.
     recordRetentionDays: clampInt(src.recordRetentionDays, DEFAULTS.recordRetentionDays, 0, 3650),
   };
 }

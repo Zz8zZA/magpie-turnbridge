@@ -83,9 +83,13 @@ test("the settings page is self-contained and talks only to config.json", async 
   const html = await readFile(path.join(pageDir, "settings.html"), "utf8");
   assert.match(html, /id="save-btn"/);
   assert.match(html, /id="enabled-toggle"/);
-  for (const id of ["max-runs", "keep-recent", "providers-input", "origins-input", "record-port", "record-retention-days", "max-transcript-tool-output", "max-transcript-tool-args", "transcript-truncate", "cache-key-affinity", "provider-chips"]) {
+  for (const id of ["record-port", "record-retention-days", "max-transcript-tool-output", "max-transcript-tool-args", "transcript-truncate", "cache-key-affinity"]) {
     assert.match(html, new RegExp('id="' + id + '"'));
   }
+  const modeScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const id of ["digest", "transcript", "handoff", "warn"]) assert.ok(modeScript.includes(id));
+  for (const key of ["max-runs", "keep-recent", "handoff-keep", "providers", "origins", "models"]) assert.ok(modeScript.includes(key));
+  for (const id of ["rules-mode", "rules-list", "add-rule", "legacy-scope", "providers-input"]) assert.doesNotMatch(html, new RegExp('id="' + id + '"'));
   assert.match(html, /config\.json/);
   assert.match(html, /providers\.json/);
   assert.match(html, /href="records"/);
@@ -131,7 +135,7 @@ test("the local service serves records, the settings page and reads config", asy
     assert.ok(Array.isArray(providers.providers));
 
     const config = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
-    assert.equal(config.config.maxRuns, 85);
+    assert.equal(config.config.modeConfigs.digest.maxRuns, 85);
     assert.equal(config.config.recordPort, port);
 
     const refused = await fetch(`http://127.0.0.1:${port}/config.json`, {
@@ -144,13 +148,16 @@ test("the local service serves records, the settings page and reads config", asy
     const saved = await fetch(`http://127.0.0.1:${port}/config.json`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-turn-fold-token": token },
-      body: JSON.stringify({ foldMode: "handoff", maxRuns: 90, keepRecentRuns: 20, providers: ["p1"], origins: [] }),
+      body: JSON.stringify({ modeConfigs: {
+        digest: { enabled: false },
+        handoff: { enabled: true, maxRuns: 90, handoffKeepRuns: 20, providers: ["p1"], origins: [], models: [] },
+      } }),
     }).then((r) => r.json());
-    assert.equal(saved.config.foldMode, "handoff");
-    assert.equal(saved.config.maxRuns, 90);
-    assert.deepEqual(saved.config.providers, ["p1"]);
+    assert.equal(saved.config.modeConfigs.handoff.maxRuns, 90);
+    assert.deepEqual(saved.config.modeConfigs.handoff.providers, ["p1"]);
+    assert.equal(saved.config.foldMode, undefined);
     const reread = await fetch(`http://127.0.0.1:${port}/config.json`).then((r) => r.json());
-    assert.equal(reread.config.maxRuns, 90);
+    assert.equal(reread.config.modeConfigs.handoff.maxRuns, 90);
 
     const jsonp = await fetch(`http://127.0.0.1:${port}/records.json?cb=cbFn`);
     assert.equal(jsonp.headers.get("access-control-allow-origin"), "*");
