@@ -297,7 +297,10 @@ function sendHtml(res, status, html, port, controlToken) {
   // List the concrete loopback origins — the same approach magpie-model-lab uses —
   // so the page can reach this server from a null-origin sandbox.
   const own = `http://127.0.0.1:${port} http://localhost:${port}`;
-  const policy = `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' ${own}; connect-src 'self' ${own}; img-src 'self' data:; frame-ancestors *`;
+  // Do not emit frame-ancestors here. Linux Magpie validates this directive
+  // before embedding the page and rejects the wildcard form, while the page
+  // service itself has no trusted parent origin to enumerate.
+  const policy = `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' ${own}; connect-src 'self' ${own}; img-src 'self' data:`;
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",

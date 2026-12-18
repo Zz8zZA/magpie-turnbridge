@@ -319,7 +319,7 @@ cutTurns = min(runs - 1, epoch * stride)
 
 设置主机直接读取并原子写回 `~/.config/magpie/plugins.json` 中本插件的 `options`。Magpie 监视该文件，保存后可能重启插件主机；页面会重试读取/确认，临时连接断开不应直接清空表单。无需重启整个 Magpie，但请等重载完成再验证新请求。
 
-沙箱页可能是 `Origin: null`，因此本机页面 CSP 显式允许自身 loopback 地址，API 支持 CORS 及 JSON POST 的 OPTIONS 预检。更新页面/CSP 后要重新打开插件页，旧页面不会自动取得新响应头。
+沙箱页可能是 `Origin: null`，因此本机页面 CSP 显式允许自身 loopback 地址，API 支持 CORS 及 JSON POST 的 OPTIONS 预检。页面响应不设置 `frame-ancestors`，以兼容 Linux Magpie 的内嵌窗口校验。更新插件后要重新打开插件页，旧页面不会自动取得新响应头。
 
 ### 处理记录
 

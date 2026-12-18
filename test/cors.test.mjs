@@ -59,6 +59,7 @@ test("settings page is reachable from a null-origin sandbox (CSP + CORS + prefli
     assert.match(connect, new RegExp(`http://localhost:${port}`), "connect-src lists localhost origin");
     const script = /script-src([^;]*)/.exec(csp)?.[1] || "";
     assert.match(script, new RegExp(`http://127\\.0\\.0\\.1:${port}`), "script-src lists loopback origin");
+    assert.doesNotMatch(csp, /frame-ancestors/i, "avoid Linux Magpie's wildcard frame policy rejection");
 
     // 2) A JSON POST preflight must be answered for the null origin with POST
     //    and content-type allowed, or the browser never sends the real request.
